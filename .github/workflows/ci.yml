@@ -1,7 +1,12 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
+# A newer commit makes the checks of the previous one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -32,7 +37,8 @@ jobs:
       RUSTREAD_HOSTS: rss.example.com
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up -d --build
+      - run: docker build -t ghcr.io/metman2013/rustread:latest .
+      - run: docker compose up -d --pull never
       - name: Check pages, storage across restarts, and outgoing HTTPS
         run: |
           api() { curl -sS --fail-with-body --retry 10 --retry-delay 1 --retry-all-errors -H 'x-rustread: 1' "$@"; }
@@ -40,7 +46,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:7878/)" = 403
           api localhost:7878/Sam/api/feeds --json '{"url":"https://github.com/rust-lang/rust/releases.atom"}'
           docker compose down
-          docker compose up -d
+          docker compose up -d --pull never
           api localhost:7878/Sam/api/feeds | grep rust-lang
           api localhost:7878/Alex/api/feeds | grep '"feeds":\[\]'
       - if: failure()

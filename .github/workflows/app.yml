@@ -1,7 +1,12 @@
 name: App
 on:
   push:
+    branches: [main]
   pull_request:
+# A newer commit makes the checks of the previous one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -37,10 +42,6 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
-    env:
-      # A debug build needs no signing key; make it small and fast regardless.
-      CARGO_PROFILE_DEV_STRIP: "true"
-      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -54,17 +55,15 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           echo "NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
           sh android/prepare.sh
-      - run: npm run tauri -- android build --ci --debug --apk --target aarch64
+      - run: npm run tauri -- android build --ci --apk --target aarch64
+      - run: sh android/sign.sh "$PWD/rustread-test.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: rustread-app-android
-          path: app/gen/android/app/build/outputs/apk/**/*.apk
+          path: app/rustread-test.apk
 
   android-test:
     runs-on: ubuntu-latest
-    env:
-      CARGO_PROFILE_DEV_STRIP: "true"
-      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -77,7 +76,8 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           sh android/prepare.sh
-          npm run tauri -- android build --ci --debug --apk --target x86_64
+          npm run tauri -- android build --ci --apk --target x86_64
+          sh android/sign.sh "$PWD/rustread-test.apk"
           cargo build --locked --manifest-path ../Cargo.toml
       - name: Start an emulator
         run: |
@@ -96,5 +96,5 @@ jobs:
       - name: Use the app
         run: |
           RUSTREAD_USERS=Sam nohup ../target/debug/rustread --host 0.0.0.0 --no-open --db "$RUNNER_TEMP/rustread.db" > server.log 2>&1 &
-          adb install "$(find gen/android/app/build/outputs/apk -name '*.apk' | head -1)"
+          adb install rustread-test.apk
           python3 test_android.py

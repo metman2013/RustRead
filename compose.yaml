@@ -1,7 +1,6 @@
 services:
   rustread:
-    build: .
-    pull_policy: build # so that redeploying, as in Portainer, picks up changes
+    image: ghcr.io/metman2013/rustread:latest
     ports:
       - "7878:7878"
     environment:
