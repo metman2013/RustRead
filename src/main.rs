@@ -1,0 +1,160 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use rustread::{db, feed, server, users};
+use tokio::net::TcpListener;
+
+/// A clean, simple feed reader that runs on your own computer.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Port to serve the reader on
+    #[arg(long, default_value_t = 7878)]
+    port: u16,
+
+    /// Address to listen on. Set a password if others can reach it
+    #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
+    host: IpAddr,
+
+    /// Names of the people sharing this reader, as "Name,Name". Each gets their
+    /// own page and feeds
+    #[arg(
+        long,
+        env = "RUSTREAD_USERS",
+        value_name = "NAMES",
+        hide_env_values = true
+    )]
+    users: Option<String>,
+
+    /// Ask for this password, whatever the user name. Better set through the
+    /// environment, as other programs can see command lines
+    #[arg(long, env = "RUSTREAD_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+
+    /// Without a password, host names to accept besides localhost and IP
+    /// addresses (comma-separated or repeated)
+    #[arg(
+        long,
+        env = "RUSTREAD_HOSTS",
+        value_name = "NAME",
+        value_delimiter = ','
+    )]
+    allow_host: Vec<String>,
+
+    /// Database file [default: in your user data directory]
+    #[arg(long, value_name = "FILE")]
+    db: Option<PathBuf>,
+
+    /// Minutes between automatic refreshes; 0 turns them off
+    #[arg(long, default_value_t = 30, value_name = "MINUTES")]
+    refresh: u64,
+
+    /// Do not open the browser on start
+    #[arg(long)]
+    no_open: bool,
+}
+
+/// Whether the port is taken by another copy of RustRead.
+async fn already_running(url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(response) = client.get(format!("{url}/api/ping")).send().await else {
+        return false;
+    };
+    response.text().await.is_ok_and(|text| text == "rustread")
+}
+
+fn open_browser(url: &str) {
+    if let Err(error) = open::that_detached(url) {
+        eprintln!("Could not open a browser ({error}); go to {url} yourself.");
+    }
+}
+
+/// Waits for Ctrl+C or, on Unix, for the SIGTERM that `docker stop` sends.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    // An empty variable means "not set", not "the empty password".
+    let password = args.password.filter(|p| !p.is_empty());
+    let names = users::parse_names(args.users.as_deref().unwrap_or_default())?;
+    let address = SocketAddr::new(args.host, args.port);
+    let browse_ip = match args.host {
+        ip if !ip.is_unspecified() => ip,
+        IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+    };
+
+    // Bind before touching the database, so a second launch changes nothing.
+    let listener = match TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let url = format!("http://{}", SocketAddr::new(browse_ip, args.port));
+            if error.kind() == std::io::ErrorKind::AddrInUse && already_running(&url).await {
+                println!("RustRead is already running at {url}");
+                if !args.no_open {
+                    open_browser(&url);
+                }
+                return Ok(());
+            }
+            return Err(error).with_context(|| format!("could not listen on {address}"));
+        }
+    };
+    let url = format!(
+        "http://{}",
+        SocketAddr::new(browse_ip, listener.local_addr()?.port())
+    );
+
+    let path = args.db.map_or_else(db::default_path, Ok)?;
+    let people = users::open(&path, &names)?;
+    let hosts = args.allow_host.iter().map(|h| h.trim().to_owned());
+    let hosts = hosts.filter(|h| !h.is_empty()).collect();
+    let open_to_all = password.is_none() && !args.host.is_loopback();
+    let app = server::App::new(feed::client()?, people, hosts, password);
+
+    if args.refresh > 0 {
+        let period = Duration::from_secs(args.refresh.saturating_mul(60));
+        tokio::spawn(app.clone().keep_refreshing(period));
+    }
+
+    println!("RustRead is running at {url} (press Ctrl+C to stop)");
+    if let Some(folder) = path.parent() {
+        println!("Your feeds are stored in {}", folder.display());
+    }
+    if open_to_all {
+        println!(
+            "Warning: no password is set; anyone who can reach {address} can use this reader."
+        );
+    }
+    if !args.no_open {
+        open_browser(&url);
+    }
+
+    tokio::select! {
+        result = server::serve(listener, app) => result?,
+        _ = stop_signal() => println!("Bye!"),
+    }
+    Ok(())
+}

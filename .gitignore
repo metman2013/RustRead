@@ -1,0 +1,4 @@
+target
+.env
+/app/gen
+node_modules

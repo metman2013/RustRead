@@ -1,0 +1,47 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustread-${{ matrix.os }}
+          path: |
+            target/release/rustread
+            target/release/rustread.exe
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      RUSTREAD_USERS: Sam,Alex
+      RUSTREAD_HOSTS: rss.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: Check pages, storage across restarts, and outgoing HTTPS
+        run: |
+          api() { curl -sS --fail-with-body --retry 10 --retry-delay 1 --retry-all-errors -H 'x-rustread: 1' "$@"; }
+          api localhost:7878/ -H 'Host: rss.example.com' | grep '/Alex/'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:7878/)" = 403
+          api localhost:7878/Sam/api/feeds --json '{"url":"https://github.com/rust-lang/rust/releases.atom"}'
+          docker compose down
+          docker compose up -d
+          api localhost:7878/Sam/api/feeds | grep rust-lang
+          api localhost:7878/Alex/api/feeds | grep '"feeds":\[\]'
+      - if: failure()
+        run: docker compose logs

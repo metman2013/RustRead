@@ -1,1 +1,116 @@
 # RustRead
+
+A clean, simple feed reader in the spirit of Google Reader. It is a single
+program you host with Docker, or run on your own computer (Linux, macOS or
+Windows), and read in your browser. Your feeds live in one SQLite file.
+
+- RSS, Atom and JSON Feed; just type a website's address and it finds the feed
+- WEBTOON comics: paste the link of a series or any episode to follow it
+- Several people, each with their own page and feeds
+- Folders, stars, search, unread counts
+- Google Reader's keyboard shortcuts (`j`, `k`, `s`, `m`, `v`, ... press `?`)
+- OPML import and export, to move in from or out to other readers
+- Light and dark, desktop and phone layouts
+
+## Host it with Docker
+
+Put the settings you want in a file named `.env`, all of them optional:
+
+```
+RUSTREAD_USERS=Sam,Alex
+RUSTREAD_HOSTS=rss.example.com
+RUSTREAD_PASSWORD=pick-a-long-one
+```
+
+Then run `docker compose up -d` and open `http://<your server>:7878`.
+
+- **`RUSTREAD_USERS`**: the start page asks who is reading, and everyone has
+  their own feeds at `/Sam/`, `/Alex/` and so on. Anyone can open anyone's page.
+  The first person takes over the feeds from before there were names. Renaming
+  someone starts them afresh; removing them keeps their feeds on disk.
+- **`RUSTREAD_HOSTS`**: the name you reach it by, if not an IP address.
+- **`RUSTREAD_PASSWORD`**: one password for everybody. **Without it, anyone who
+  can reach the server can read and change everything**, so keep it to a network
+  you trust.
+
+Everything is kept in the `rustread-data` volume, so rebuilding is safe. To
+update, run `git pull && docker compose up -d`.
+
+### Portainer
+
+Under **Stacks > Add stack**, name the stack `rustread`, choose **Repository**
+and fill in:
+
+- Repository URL: `https://github.com/metman2013/RustRead`
+- Repository reference: `refs/heads/main`
+- Compose path: `compose.yaml`
+- Environment variables: the settings above, such as `RUSTREAD_USERS`
+
+The first deployment compiles the program, which takes a few minutes. To update,
+open the stack and choose **Pull and redeploy**.
+
+### A proper address
+
+Put a reverse proxy such as [Caddy](https://caddyserver.com)
+in front. This one only lets the local network in:
+
+```
+rss.example.com {
+    @outside not remote_ip private_ranges
+    abort @outside
+    reverse_proxy <your server>:7878
+}
+```
+
+## Run it on your computer
+
+With [Rust](https://rustup.rs) installed:
+
+```sh
+cargo run --release
+```
+
+or `cargo install --path .` and then `rustread`. It opens
+<http://127.0.0.1:7878>; starting it again just reopens that page.
+
+| Option | Meaning |
+| --- | --- |
+| `--port <PORT>` | Port to use (default 7878) |
+| `--db <FILE>` | Database file (default: your user data directory) |
+| `--refresh <MINUTES>` | Time between refreshes (default 30, 0 for never) |
+| `--no-open` | Do not open the browser |
+| `--host <IP>` | Address to listen on (default 127.0.0.1) |
+| `--password <PASSWORD>` | Ask for a password; better set as `RUSTREAD_PASSWORD` |
+| `--users <NAMES>` | Who is reading, as `Name,Name` |
+| `--allow-host <NAME>` | Without a password, also answer to this host name |
+
+## Desktop and Android app
+
+The app in `app/` is a window on RustRead. On first start it asks for the
+address of your server, such as `rss.example.com` or `rss.example.com/Sam`, and
+from then on opens it directly. It can also run its own reader on the device,
+separate from the server. **Server** in the sidebar switches between the two.
+
+Every push builds it for Linux, macOS, Windows and Android; the results are
+under **Artifacts** of the *App* workflow run. They are not signed for the app
+stores. To have your server filled in, set the repository variable
+`RUSTREAD_DEFAULT_SERVER` in the GitHub Actions settings. It ends up readable in
+the app and, for a public repository, so do the builds.
+
+Servers with a `RUSTREAD_PASSWORD` do not work in the app yet.
+
+## Develop
+
+```sh
+cargo test
+cargo clippy --all-targets
+```
+
+- `src/feed.rs`: fetching, parsing, sanitizing and discovering feeds
+- `src/db.rs`: SQLite storage
+- `src/opml.rs`: import and export
+- `src/users.rs`: the people sharing it; each has a database of their own
+- `src/server.rs`: HTTP API
+- `web/`: the interface, plain HTML, CSS and JavaScript compiled into the program
+- `app/`: the desktop and Android app, a separate [Tauri](https://tauri.app) project
+- `tests/app.rs`: end-to-end tests against a local website
