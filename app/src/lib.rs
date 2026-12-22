@@ -76,9 +76,15 @@ impl Shell {
 
 type CommandResult<T = ()> = Result<T, String>;
 
+/// The first thing the setup page asks for. Only now is its address known: on
+/// Android the window does not exist until the app has started, and it can only
+/// be asked from another thread, hence `async`.
 #[tauri::command]
-fn settings(shell: State<Shell>) -> Settings {
-    shell.settings.lock().unwrap().clone()
+async fn settings(window: WebviewWindow, shell: State<'_, Shell>) -> CommandResult<Settings> {
+    let mut page = window.url().map_err(|e| e.to_string())?;
+    page.set_fragment(None);
+    *shell.setup_page.lock().unwrap() = Some(page);
+    Ok(shell.settings.lock().unwrap().clone())
 }
 
 /// Opens a hosted server.
@@ -204,8 +210,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         });
     #[cfg(desktop)]
     let window = window.title("RustRead").inner_size(1100.0, 760.0);
-    let window = window.build()?;
-    *app.state::<Shell>().setup_page.lock().unwrap() = Some(window.url()?);
+    window.build()?;
     Ok(())
 }
 

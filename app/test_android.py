@@ -47,7 +47,10 @@ def find(description, matches, timeout=90):
                 return node
         time.sleep(1)
     print("on screen:", [label(n) for n in nodes if label(n)])
-    print(adb("logcat", "-d", "-t", "300"))
+    print("crashes:", adb("logcat", "-d", "-b", "crash"))
+    ours = ("RustStdoutStderr", "Tauri", "chromium", PACKAGE)
+    lines = adb("logcat", "-d").splitlines()
+    print("\n".join([x for x in lines if any(o in x for o in ours)][-80:]))
     sys.exit(f"never saw {description}")
 
 
