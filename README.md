@@ -84,6 +84,21 @@ or `cargo install --path .` and then `rustread`. It opens
 | `--users <NAMES>` | Who is reading, as `Name,Name` |
 | `--allow-host <NAME>` | Without a password, also answer to this host name |
 
+## Desktop and Android app
+
+The app in `app/` is a window on RustRead. On first start it asks for the
+address of your server, such as `rss.example.com` or `rss.example.com/Sam`, and
+from then on opens it directly. It can also run its own reader on the device,
+separate from the server. **Server** in the sidebar switches between the two.
+
+Every push builds it for Linux, macOS, Windows and Android; the results are
+under **Artifacts** of the *App* workflow run. They are not signed for the app
+stores. To have your server filled in, set the repository variable
+`RUSTREAD_DEFAULT_SERVER` in the GitHub Actions settings. It ends up readable in
+the app and, for a public repository, so do the builds.
+
+Servers with a `RUSTREAD_PASSWORD` do not work in the app yet.
+
 ## Develop
 
 ```sh
@@ -97,4 +112,5 @@ cargo clippy --all-targets
 - `src/users.rs`: the people sharing it; each has a database of their own
 - `src/server.rs`: HTTP API
 - `web/`: the interface, plain HTML, CSS and JavaScript compiled into the program
+- `app/`: the desktop and Android app, a separate [Tauri](https://tauri.app) project
 - `tests/app.rs`: end-to-end tests against a local website

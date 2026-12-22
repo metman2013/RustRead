@@ -366,6 +366,8 @@ function editFeed() {
   const feed = feeds.find(f => f.id === view.feed);
   if (!feed) return;
   showDialog('edit-dialog');
+  delete $('unsubscribe').dataset.sure;
+  $('unsubscribe').textContent = 'Unsubscribe';
   const form = $('edit-dialog').querySelector('form');
   form.elements.title.value = feed.title;
   form.elements.folder.value = feed.folder || '';
@@ -381,9 +383,14 @@ onSubmit('edit-dialog', async values => {
   await loadItems();
 });
 
+// Asks on the button itself, as confirm() does not work everywhere in the app.
 $('unsubscribe').onclick = event => run(async () => {
+  if (!$('unsubscribe').dataset.sure) {
+    $('unsubscribe').dataset.sure = 'yes';
+    $('unsubscribe').textContent = 'Delete feed and items?';
+    return;
+  }
   const feed = feeds.find(f => f.id === view.feed);
-  if (!confirm(`Unsubscribe from “${feed.title}”? Its items, including starred ones, will be deleted.`)) return;
   await api('DELETE', 'feeds/' + feed.id);
   $('edit-dialog').close();
   view = {};

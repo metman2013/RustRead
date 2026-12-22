@@ -1,9 +1,9 @@
 //! SQLite storage for feeds and items.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,14 @@ CREATE INDEX items_by_date ON items (published DESC, id DESC);
 CREATE INDEX items_by_feed ON items (feed_id, read);
 CREATE INDEX items_starred ON items (starred) WHERE starred = 1;
 ";
+
+/// The database in the user's data directory, which is created if necessary.
+pub fn default_path() -> Result<PathBuf> {
+    let dirs = directories::ProjectDirs::from("", "", "rustread")
+        .context("could not find your user data directory")?;
+    std::fs::create_dir_all(dirs.data_dir())?;
+    Ok(dirs.data_dir().join("rustread.db"))
+}
 
 pub struct Db(Mutex<Connection>);
 

@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{
     DefaultBodyLimit, FromRequestParts, Path, Query, RawPathParams, Request, State,
@@ -17,6 +18,7 @@ use base64::prelude::BASE64_STANDARD as STANDARD;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 
 use crate::db::Filter;
 use crate::users::User;
@@ -63,6 +65,20 @@ impl App {
     pub async fn refresh(&self, user: &User) -> anyhow::Result<feed::RefreshSummary> {
         let _guard = user.refreshing.lock().await;
         feed::refresh_all(&user.db, &self.client).await
+    }
+
+    /// Refreshes everyone's feeds now and then every `period`, forever.
+    pub async fn keep_refreshing(self: Arc<Self>, period: Duration) {
+        loop {
+            for user in &self.users {
+                match self.refresh(user).await {
+                    Ok(done) if done.new_items > 0 => println!("{} new items", done.new_items),
+                    Ok(_) => {}
+                    Err(error) => eprintln!("refresh failed: {error:#}"),
+                }
+            }
+            tokio::time::sleep(period).await;
+        }
     }
 
     /// Whether people have names, and so a page each.
@@ -180,6 +196,10 @@ async fn people_page(State(app): Shared) -> Html<String> {
     Html(include_str!("../web/people.html").replace("{people}", &people))
 }
 
+pub async fn serve(listener: TcpListener, app: Arc<App>) -> std::io::Result<()> {
+    axum::serve(listener, router(app)).await
+}
+
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/feeds", get(list_feeds).post(add_feed))
@@ -201,6 +221,15 @@ pub fn router(app: Arc<App>) -> Router {
                 asset(
                     "text/javascript; charset=utf-8",
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/native.js",
+            get(async || {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/native.js"),
                 )
             }),
         )

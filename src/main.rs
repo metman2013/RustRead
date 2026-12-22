@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use rustread::{feed, server, users};
+use rustread::{db, feed, server, users};
 use tokio::net::TcpListener;
 
 /// A clean, simple feed reader that runs on your own computer.
@@ -55,13 +55,6 @@ struct Args {
     /// Do not open the browser on start
     #[arg(long)]
     no_open: bool,
-}
-
-fn default_db() -> Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "rustread")
-        .context("could not find your user data directory; use --db")?;
-    std::fs::create_dir_all(dirs.data_dir())?;
-    Ok(dirs.data_dir().join("rustread.db"))
 }
 
 /// Whether the port is taken by another copy of RustRead.
@@ -134,7 +127,7 @@ async fn main() -> Result<()> {
         SocketAddr::new(browse_ip, listener.local_addr()?.port())
     );
 
-    let path = args.db.map_or_else(default_db, Ok)?;
+    let path = args.db.map_or_else(db::default_path, Ok)?;
     let people = users::open(&path, &names)?;
     let hosts = args.allow_host.iter().map(|h| h.trim().to_owned());
     let hosts = hosts.filter(|h| !h.is_empty()).collect();
@@ -142,20 +135,8 @@ async fn main() -> Result<()> {
     let app = server::App::new(feed::client()?, people, hosts, password);
 
     if args.refresh > 0 {
-        let app = app.clone();
         let period = Duration::from_secs(args.refresh.saturating_mul(60));
-        tokio::spawn(async move {
-            loop {
-                for user in &app.users {
-                    match app.refresh(user).await {
-                        Ok(done) if done.new_items > 0 => println!("{} new items", done.new_items),
-                        Ok(_) => {}
-                        Err(error) => eprintln!("refresh failed: {error:#}"),
-                    }
-                }
-                tokio::time::sleep(period).await;
-            }
-        });
+        tokio::spawn(app.clone().keep_refreshing(period));
     }
 
     println!("RustRead is running at {url} (press Ctrl+C to stop)");
@@ -172,7 +153,7 @@ async fn main() -> Result<()> {
     }
 
     tokio::select! {
-        result = axum::serve(listener, server::router(app)) => result?,
+        result = server::serve(listener, app) => result?,
         _ = stop_signal() => println!("Bye!"),
     }
     Ok(())

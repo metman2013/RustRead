@@ -1,0 +1,27 @@
+[package]
+name = "rustread-app"
+version = "0.1.0"
+edition = "2024"
+
+# Apart from the server, whose build should not depend on any of this.
+[workspace]
+
+[lib]
+name = "rustread_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+rustread = { path = ".." }
+tauri = "2"
+tauri-plugin-opener = "2"
+anyhow = "1"
+reqwest = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "sync"] }
+
+[profile.release]
+strip = true

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Only the built-in setup page may talk to the app, never a server's pages",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

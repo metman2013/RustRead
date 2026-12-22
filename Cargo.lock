@@ -1830,6 +1830,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "webpki-root-certs",
 ]
 
 [[package]]

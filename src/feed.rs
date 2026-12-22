@@ -39,7 +39,15 @@ pub struct ParsedItem {
 }
 
 pub fn client() -> Result<Client> {
-    Ok(Client::builder()
+    let builder = Client::builder();
+    // Android's own certificate store is only reachable through Java.
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+    );
+    Ok(builder
         .user_agent(concat!("RustRead/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
