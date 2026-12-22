@@ -24,7 +24,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: npx --yes @tauri-apps/cli@2 build --ci -- --locked
+      - run: npm ci
+      - run: npm run tauri -- build --ci -- --locked
       - uses: actions/upload-artifact@v4
         with:
           name: rustread-app-${{ matrix.os }}
@@ -47,13 +48,14 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android
+      - run: npm ci
       - name: Generate the Android project
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           echo "NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
-          npx --yes @tauri-apps/cli@2 android init --ci
-          npx --yes @tauri-apps/cli@2 icon ../web/icon.svg
-      - run: npx --yes @tauri-apps/cli@2 android build --ci --debug --apk --target aarch64
+          npm run tauri -- android init --ci
+          npm run tauri -- icon ../web/icon.svg
+      - run: npm run tauri -- android build --ci --debug --apk --target aarch64
       - uses: actions/upload-artifact@v4
         with:
           name: rustread-app-android
