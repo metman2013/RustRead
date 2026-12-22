@@ -14,7 +14,8 @@ Windows), and read in your browser. Your feeds live in one SQLite file.
 
 ## Host it with Docker
 
-Put the settings you want in a file named `.env`, all of them optional:
+Download [`compose.yaml`](compose.yaml) and put the settings you want in a file
+named `.env` beside it, all of them optional:
 
 ```
 RUSTREAD_USERS=Sam,Alex
@@ -33,21 +34,33 @@ Then run `docker compose up -d` and open `http://<your server>:7878`.
   can reach the server can read and change everything**, so keep it to a network
   you trust.
 
-Everything is kept in the `rustread-data` volume, so rebuilding is safe. To
-update, run `git pull && docker compose up -d`.
+Everything is kept in the `rustread-data` volume, so updating is safe:
+`docker compose pull && docker compose up -d`.
 
 ### Portainer
 
-Under **Stacks > Add stack**, name the stack `rustread`, choose **Repository**
-and fill in:
+Under **Stacks > Add stack**, name the stack `rustread`, choose **Web editor**,
+paste this with your own names, and deploy:
 
-- Repository URL: `https://github.com/metman2013/RustRead`
-- Repository reference: `refs/heads/main`
-- Compose path: `compose.yaml`
-- Environment variables: the settings above, such as `RUSTREAD_USERS`
+```yaml
+services:
+  rustread:
+    image: ghcr.io/metman2013/rustread:latest
+    ports:
+      - "7878:7878"
+    environment:
+      RUSTREAD_USERS: Sam,Alex
+      RUSTREAD_HOSTS: rss.example.com
+    volumes:
+      - rustread-data:/data
+    restart: unless-stopped
 
-The first deployment compiles the program, which takes a few minutes. To update,
-open the stack and choose **Pull and redeploy**.
+volumes:
+  rustread-data:
+```
+
+To update, open the stack's **Editor** tab and choose **Update the stack** with
+**Re-pull image** turned on.
 
 ### A proper address
 
@@ -91,11 +104,10 @@ address of your server, such as `rss.example.com` or `rss.example.com/Sam`, and
 from then on opens it directly. It can also run its own reader on the device,
 separate from the server. **Server** in the sidebar switches between the two.
 
-Every change to `main` or a pull request builds it for Linux, macOS, Windows and Android; the results are
-under **Artifacts** of the *App* workflow run. They are not signed for the app
-stores. To have your server filled in, set the repository variable
-`RUSTREAD_DEFAULT_SERVER` in the GitHub Actions settings. It ends up readable in
-the app and, for a public repository, so do the builds.
+Download it for Linux, macOS, Windows and Android from the
+[releases](https://github.com/metman2013/RustRead/releases). To build it with your
+server filled in, set the repository variable `RUSTREAD_DEFAULT_SERVER` in the
+GitHub Actions settings; it ends up readable in the app.
 
 Servers with a `RUSTREAD_PASSWORD` do not work in the app yet.
 
@@ -114,3 +126,10 @@ cargo clippy --all-targets
 - `web/`: the interface, plain HTML, CSS and JavaScript compiled into the program
 - `app/`: the desktop and Android app, a separate [Tauri](https://tauri.app) project
 - `tests/app.rs`: end-to-end tests against a local website
+
+### Releasing
+
+Set the new version in `Cargo.toml` and `app/Cargo.toml`, then push a tag such as
+`v0.1.0`. That publishes the container image and a release with the apps. The
+Android app is signed with the key in the secret `ANDROID_SIGNING_KEY`, described
+in `app/android/sign.sh`; losing it means everyone has to reinstall the app.

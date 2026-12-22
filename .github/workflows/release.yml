@@ -1,0 +1,128 @@
+# Pushing a tag such as v0.1.0 publishes the container image and a release with
+# the apps. Parts that failed can be run again without redoing the rest.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  IMAGE: ghcr.io/metman2013/rustread
+  RUSTREAD_DEFAULT_SERVER: ${{ vars.RUSTREAD_DEFAULT_SERVER }}
+jobs:
+  release:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the versions agree
+        run: |
+          for file in Cargo.toml app/Cargo.toml; do
+            grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$file" || { echo "$file has another version"; exit 1; }
+          done
+      - name: Create the release
+        run: |
+          cat > notes.md <<END
+          **Server:** \`$IMAGE:${GITHUB_REF_NAME#v}\`, for ordinary (amd64) and ARM (arm64) machines. See [how to host it](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#host-it-with-docker).
+
+          **Apps:** connect to your server, or run a reader of their own.
+
+          | System | File |
+          | --- | --- |
+          | Android | \`.apk\` |
+          | Windows | \`-setup.exe\` |
+          | macOS (Apple silicon) | \`.dmg\` |
+          | Linux | \`.AppImage\` or \`.deb\` |
+
+          The apps are not registered with Microsoft, Apple or Google, so systems warn before installing them.
+          END
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --verify-tag --title "RustRead ${GITHUB_REF_NAME#v}" --notes-file notes.md
+
+  image:
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" .
+      - run: docker run --rm "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" --version
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: docker push "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+
+  image-tags:
+    needs: image
+    permissions:
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - run: |
+          version="$IMAGE:${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create -t "$version" -t "$IMAGE:latest" "$version-amd64" "$version-arm64"
+
+  desktop:
+    needs: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev patchelf
+      - run: npm ci
+      - run: npm run tauri -- build --ci -- --locked
+      - run: |
+          shopt -s nullglob
+          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}
+
+  android:
+    needs: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    env:
+      ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+    steps:
+      - name: Check for the signing key
+        working-directory: .
+        run: test -n "$ANDROID_SIGNING_KEY" || { echo "::error::Add the secret ANDROID_SIGNING_KEY, then run this job again"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android
+      - run: npm ci
+      - name: Build
+        env:
+          ANDROID_SIGNING_KEY: "" # no build tool needs to see it
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          sh android/prepare.sh
+          npm run tauri -- android build --ci --apk --target aarch64
+      - run: |
+          apk="$RUNNER_TEMP/RustRead_${GITHUB_REF_NAME#v}_android.apk"
+          sh android/sign.sh "$apk"
+          gh release upload "$GITHUB_REF_NAME" --clobber "$apk"
