@@ -43,12 +43,12 @@ def find(description, matches, timeout=90):
             if label(node) in ("Wait", "Close app"):  # the emulator is slow
                 tap(node) if label(node) == "Wait" else None
             elif matches(node):
-                print("found", description, flush=True)
+                print("found", description, node.get("bounds"), flush=True)
                 return node
         time.sleep(1)
-    print("on screen:", [label(n) for n in nodes if label(n)])
+    print("on screen:", [(label(n), n.get("bounds")) for n in nodes if label(n)])
     print("crashes:", adb("logcat", "-d", "-b", "crash"))
-    ours = ("RustStdoutStderr", "Tauri", "chromium", PACKAGE)
+    ours = ("RustStdoutStderr", "Tauri", "chromium: [")
     lines = adb("logcat", "-d").splitlines()
     print("\n".join([x for x in lines if any(o in x for o in ours)][-80:]))
     sys.exit(f"never saw {description}")

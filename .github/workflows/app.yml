@@ -53,8 +53,7 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           echo "NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
-          npm run tauri -- android init --ci
-          npm run tauri -- icon ../web/icon.svg
+          sh android/prepare.sh
       - run: npm run tauri -- android build --ci --debug --apk --target aarch64
       - uses: actions/upload-artifact@v4
         with:
@@ -77,7 +76,7 @@ jobs:
       - name: Build the app for the emulator, and a server
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          npm run tauri -- android init --ci
+          sh android/prepare.sh
           npm run tauri -- android build --ci --debug --apk --target x86_64
           cargo build --locked --manifest-path ../Cargo.toml
       - name: Start an emulator
