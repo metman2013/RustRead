@@ -1815,6 +1815,7 @@ dependencies = [
  "ammonia",
  "anyhow",
  "axum",
+ "base64",
  "clap",
  "directories",
  "feed-rs",

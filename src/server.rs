@@ -9,6 +9,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD as STANDARD;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +25,9 @@ const MAX_OPML_BYTES: usize = 10 * 1024 * 1024;
 /// CORS preflight, which this server never grants.
 const CLIENT_HEADER: &str = "x-rustread";
 
+/// With a single password there is nothing to choose, but browsers ask for a name.
+const USER_NAME: &str = "rustread";
+
 /// Feed content is sanitized before storage; this is the second line of defence.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     connect-src 'self'; manifest-src 'self'; img-src 'self' http: https: data:; \
@@ -33,15 +38,24 @@ pub struct App {
     pub client: Client,
     /// Extra host names (besides IP addresses and localhost) to answer to.
     pub allowed_hosts: Vec<String>,
+    /// The `Authorization` header to insist on, if there is a password.
+    authorization: Option<String>,
     refreshing: tokio::sync::Mutex<()>,
 }
 
 impl App {
-    pub fn new(db: Db, client: Client, allowed_hosts: Vec<String>) -> Arc<Self> {
+    pub fn new(
+        db: Db,
+        client: Client,
+        allowed_hosts: Vec<String>,
+        password: Option<&str>,
+    ) -> Arc<Self> {
+        let credentials = password.map(|p| STANDARD.encode(format!("{USER_NAME}:{p}")));
         Arc::new(Self {
             db,
             client,
             allowed_hosts,
+            authorization: credentials.map(|c| format!("Basic {c}")),
             refreshing: Default::default(),
         })
     }
@@ -137,13 +151,26 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// There is no login, so make sure other websites open in the same browser
-/// cannot reach the API through DNS rebinding or cross-site requests.
+/// Checks the password if there is one, and makes sure other websites open in the
+/// same browser cannot reach the API by DNS rebinding or cross-site requests.
 async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
-    if !host_allowed(request.headers(), &app.allowed_hosts) {
+    if let Some(expected) = &app.authorization {
+        // The ping reveals nothing and lets monitoring work without the password.
+        let given = request.headers().get(header::AUTHORIZATION);
+        let given = given.map_or(&[][..], |h| h.as_bytes());
+        if request.uri().path() != "/api/ping" && !same(given, expected.as_bytes()) {
+            let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"RustRead\"")];
+            let error = ApiError(
+                StatusCode::UNAUTHORIZED,
+                "wrong user name or password".into(),
+            );
+            return (challenge, error).into_response();
+        }
+    } else if !host_allowed(request.headers(), &app.allowed_hosts) {
+        // Not needed with a password: browsers never send it to a rebound name.
         return ApiError(
             StatusCode::FORBIDDEN,
-            "unknown host name; start RustRead with --allow-host to use it".into(),
+            "unknown host name; set a password or use --allow-host".into(),
         )
         .into_response();
     }
@@ -162,6 +189,11 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
         headers.insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+/// Compares without revealing through timing how much of a guess was right.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {

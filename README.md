@@ -1,8 +1,8 @@
 # RustRead
 
 A clean, simple feed reader in the spirit of Google Reader. It is a single
-program that runs on your own computer (Linux, macOS or Windows) and opens in
-your browser. No account, no cloud: your feeds live in one SQLite file.
+program you host with Docker, or run on your own computer (Linux, macOS or
+Windows), and read in your browser. Your feeds live in one SQLite file.
 
 - RSS, Atom and JSON Feed; just type a website's address and it finds the feed
 - Folders, stars, search, unread counts
@@ -10,7 +10,31 @@ your browser. No account, no cloud: your feeds live in one SQLite file.
 - OPML import and export, to move in from or out to other readers
 - Light and dark, desktop and phone layouts
 
-## Run
+## Host it with Docker
+
+```sh
+echo "RUSTREAD_PASSWORD=pick-a-long-one" > .env
+docker compose up -d
+```
+
+Open `http://<your server>:7878` and log in as `rustread` with that password.
+Everything is kept in the `rustread-data` volume, so rebuilding is safe. To
+update, run `git pull && docker compose up -d --build`.
+
+On the internet, put it behind a reverse proxy that provides HTTPS; otherwise
+the password travels unencrypted. With [Caddy](https://caddyserver.com) that is
+all of:
+
+```
+feeds.example.com {
+    reverse_proxy localhost:7878
+}
+```
+
+and changing the port in `compose.yaml` to `127.0.0.1:7878:7878`, so that the
+proxy is the only way in.
+
+## Run it on your computer
 
 With [Rust](https://rustup.rs) installed:
 
@@ -28,13 +52,8 @@ or `cargo install --path .` and then `rustread`. It opens
 | `--refresh <MINUTES>` | Time between refreshes (default 30, 0 for never) |
 | `--no-open` | Do not open the browser |
 | `--host <IP>` | Address to listen on (default 127.0.0.1) |
-| `--allow-host <NAME>` | Also answer to this host name |
-
-### Reading on your phone
-
-Start with `--host 0.0.0.0` and open `http://<your computer's IP>:7878` on the
-phone. **There is no login**, so only do this on a network you trust, never on
-the open internet.
+| `--password <PASSWORD>` | Ask for a password; better set as `RUSTREAD_PASSWORD` |
+| `--allow-host <NAME>` | Without a password, also answer to this host name |
 
 ## Develop
 

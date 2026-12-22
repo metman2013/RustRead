@@ -1,0 +1,13 @@
+services:
+  rustread:
+    build: .
+    ports:
+      - "7878:7878"
+    environment:
+      RUSTREAD_PASSWORD: ${RUSTREAD_PASSWORD:?put RUSTREAD_PASSWORD=... in a file named .env}
+    volumes:
+      - rustread-data:/data
+    restart: unless-stopped
+
+volumes:
+  rustread-data:

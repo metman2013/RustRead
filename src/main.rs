@@ -16,12 +16,16 @@ struct Args {
     #[arg(long, default_value_t = 7878)]
     port: u16,
 
-    /// Address to listen on. There is no login: anyone who can reach this
-    /// address can read and change your subscriptions
+    /// Address to listen on. Set a password if others can reach it
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
     host: IpAddr,
 
-    /// Host name to accept besides localhost and IP addresses (repeatable)
+    /// Ask for this password, with the user name "rustread". Better set through
+    /// the environment, as other programs can see command lines
+    #[arg(long, env = "RUSTREAD_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+
+    /// Without a password, a host name to accept besides localhost and IP addresses (repeatable)
     #[arg(long, value_name = "NAME")]
     allow_host: Vec<String>,
 
@@ -66,6 +70,22 @@ fn open_browser(url: &str) {
     }
 }
 
+/// Waits for Ctrl+C or, on Unix, for the SIGTERM that `docker stop` sends.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -98,7 +118,10 @@ async fn main() -> Result<()> {
 
     let path = args.db.map_or_else(default_db, Ok)?;
     let db = Db::open(&path).with_context(|| format!("could not open {}", path.display()))?;
-    let app = server::App::new(db, feed::client()?, args.allow_host);
+    // An empty variable means "not set", not "the empty password".
+    let password = args.password.as_deref().filter(|p| !p.is_empty());
+    let app = server::App::new(db, feed::client()?, args.allow_host, password);
+    let open_to_all = password.is_none() && !args.host.is_loopback();
 
     if args.refresh > 0 {
         let app = app.clone();
@@ -117,8 +140,10 @@ async fn main() -> Result<()> {
 
     println!("RustRead is running at {url} (press Ctrl+C to stop)");
     println!("Your feeds are stored in {}", path.display());
-    if !args.host.is_loopback() {
-        println!("Warning: there is no login; anyone who can reach {address} can use this reader.");
+    if open_to_all {
+        println!(
+            "Warning: no password is set; anyone who can reach {address} can use this reader."
+        );
     }
     if !args.no_open {
         open_browser(&url);
@@ -126,7 +151,7 @@ async fn main() -> Result<()> {
 
     tokio::select! {
         result = axum::serve(listener, server::router(app)) => result?,
-        _ = tokio::signal::ctrl_c() => println!("Bye!"),
+        _ = stop_signal() => println!("Bye!"),
     }
     Ok(())
 }

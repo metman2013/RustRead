@@ -87,7 +87,7 @@ impl Reader {
     }
 
     async fn with_db(db: Db) -> Self {
-        let app = App::new(db, client(), vec!["reader.lan".into()]);
+        let app = App::new(db, client(), vec!["reader.lan".into()], None);
         Self {
             url: serve(router(app)).await,
             client: client(),
@@ -306,4 +306,32 @@ async fn other_websites_are_kept_out() {
         let request = reader.client.get(&feeds).header("host", host);
         assert_eq!(status(request).await, expected, "{host}");
     }
+}
+
+#[tokio::test]
+async fn a_password_locks_everything_but_the_ping() {
+    let app = App::new(Db::in_memory().unwrap(), client(), vec![], Some("s3cret:é"));
+    let url = serve(router(app)).await;
+    let get = |path: &str| client().get(format!("{url}{path}"));
+    for path in ["/", "/app.js", "/api/feeds", "/api/opml"] {
+        let response = get(path).send().await.unwrap();
+        assert_eq!(response.status(), 401, "{path}");
+        assert!(response.headers().contains_key("www-authenticate"));
+    }
+    let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status();
+    assert_eq!(status(get("/api/ping")).await, 200);
+    let feeds = || get("/api/feeds");
+    assert_eq!(
+        status(feeds().basic_auth("rustread", Some("wrong"))).await,
+        401
+    );
+    // Any host name works once there is a password.
+    let right = feeds().basic_auth("rustread", Some("s3cret:é"));
+    assert_eq!(status(right.header("host", "feeds.example")).await, 200);
+    // Being logged in does not open the door to cross-site requests.
+    let post = client().post(format!("{url}/api/refresh"));
+    assert_eq!(
+        status(post.basic_auth("rustread", Some("s3cret:é"))).await,
+        403
+    );
 }

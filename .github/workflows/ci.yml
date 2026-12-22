@@ -24,3 +24,22 @@ jobs:
           path: |
             target/release/rustread
             target/release/rustread.exe
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      RUSTREAD_PASSWORD: test
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: Check login, storage across restarts, and outgoing HTTPS
+        run: |
+          api() { curl -sS --fail-with-body --retry 10 --retry-delay 1 --retry-all-errors -u rustread:test -H 'x-rustread: 1' "$@"; }
+          api localhost:7878/api/feeds
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:7878/)" = 401
+          api localhost:7878/api/feeds --json '{"url":"https://github.com/rust-lang/rust/releases.atom"}'
+          docker compose down
+          docker compose up -d
+          api localhost:7878/api/feeds | grep rust-lang
+      - if: failure()
+        run: docker compose logs
