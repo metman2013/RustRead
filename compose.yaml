@@ -1,6 +1,7 @@
 services:
   rustread:
     build: .
+    pull_policy: build # so that redeploying, as in Portainer, picks up changes
     ports:
       - "7878:7878"
     environment:

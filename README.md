@@ -34,9 +34,24 @@ Then run `docker compose up -d` and open `http://<your server>:7878`.
   you trust.
 
 Everything is kept in the `rustread-data` volume, so rebuilding is safe. To
-update, run `git pull && docker compose up -d --build`.
+update, run `git pull && docker compose up -d`.
 
-For a proper address, put a reverse proxy such as [Caddy](https://caddyserver.com)
+### Portainer
+
+Under **Stacks > Add stack**, name the stack `rustread`, choose **Repository**
+and fill in:
+
+- Repository URL: `https://github.com/metman2013/RustRead`
+- Repository reference: `refs/heads/main`
+- Compose path: `compose.yaml`
+- Environment variables: the settings above, such as `RUSTREAD_USERS`
+
+The first deployment compiles the program, which takes a few minutes. To update,
+open the stack and choose **Pull and redeploy**.
+
+### A proper address
+
+Put a reverse proxy such as [Caddy](https://caddyserver.com)
 in front. This one only lets the local network in:
 
 ```
