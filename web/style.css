@@ -38,7 +38,7 @@ a { color: var(--accent); }
 }
 #sidebar header { display: flex; align-items: center; gap: 9px; padding: 14px 14px 10px; }
 h1 { font-size: 18px; margin: 0; }
-#user { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+#user { color: var(--muted); text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
 #subscribe { margin: 0 14px 10px; }
 #nav { flex: 1; overflow-y: auto; padding: 0 6px; }
 #nav button {
@@ -103,6 +103,23 @@ article h3 a:hover { text-decoration: underline; }
 .content blockquote { margin: 1em 0; padding-left: 14px; border-left: 3px solid var(--line); color: var(--muted); }
 .content table { display: block; overflow-x: auto; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+
+body.people { flex-direction: column; align-items: center; justify-content: safe center; padding: 24px; overflow: auto; }
+.people h1 { display: flex; align-items: center; gap: 12px; font-size: 26px; }
+.people p { color: var(--muted); font-size: 18px; margin: 14px 0 30px; }
+.people nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.people a {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px 20px;
+  border-radius: 14px; color: var(--text); text-decoration: none; font-size: 17px;
+}
+.people a:hover { background: var(--hover); }
+.people a span {
+  display: grid; place-items: center; width: 104px; height: 104px; border-radius: 50%;
+  background: #b7410e; color: #fff; font-size: 46px; text-transform: uppercase;
+}
+.people a:nth-child(4n+2) span { background: #2f6f8f; }
+.people a:nth-child(4n+3) span { background: #4d7a3a; }
+.people a:nth-child(4n) span { background: #7a4d8f; }
 
 dialog {
   width: min(440px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 12px;

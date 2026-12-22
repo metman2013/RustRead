@@ -4,10 +4,12 @@ services:
     ports:
       - "7878:7878"
     environment:
-      RUSTREAD_PASSWORD: ${RUSTREAD_PASSWORD:?put RUSTREAD_PASSWORD=... in a file named .env}
-      RUSTREAD_USER: ${RUSTREAD_USER:-rustread}
-      # More people, each with their own feeds: name:password,name:password
+      # Who is reading: Name,Name. Each gets their own page and feeds.
       RUSTREAD_USERS: ${RUSTREAD_USERS:-}
+      # Your own host name, if you use one: rss.example.com
+      RUSTREAD_HOSTS: ${RUSTREAD_HOSTS:-}
+      # Optional; asked for before anything is shown.
+      RUSTREAD_PASSWORD: ${RUSTREAD_PASSWORD:-}
     volumes:
       - rustread-data:/data
     restart: unless-stopped

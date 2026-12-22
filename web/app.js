@@ -38,7 +38,7 @@ async function api(method, path, body) {
   }
   let response;
   try {
-    response = await fetch('/api/' + path, options);
+    response = await fetch('api/' + path, options);
   } catch {
     throw new Error('RustRead is not running');
   }
@@ -75,7 +75,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 async function loadFeeds() {
   const data = await api('GET', 'feeds');
   feeds = data.feeds;
-  $('user').textContent = data.user ?? '';
+  $('user').textContent = data.user;
   if (view.feed && !feeds.some(f => f.id === view.feed)) view = {};
   if (view.folder && !feeds.some(f => f.folder === view.folder)) view = {};
   renderNav();
@@ -416,9 +416,11 @@ for (const button of document.querySelectorAll('[data-close]')) {
   button.onclick = () => button.closest('dialog').close();
 }
 
-$('show').value = localStorage.getItem('show') === 'all' ? 'all' : 'unread';
+// People may share this browser, so remember it per page.
+const showKey = 'show:' + location.pathname;
+$('show').value = localStorage.getItem(showKey) === 'all' ? 'all' : 'unread';
 $('show').onchange = () => {
-  localStorage.setItem('show', $('show').value);
+  localStorage.setItem(showKey, $('show').value);
   $('show').blur();
   run(loadItems);
 };

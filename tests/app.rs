@@ -25,8 +25,8 @@ fn client() -> Client {
     Client::builder().no_proxy().build().unwrap()
 }
 
-fn user(name: &str, password: &str) -> User {
-    User::new(name, Some(password.into()), Db::in_memory().unwrap())
+fn user(name: &str) -> User {
+    User::new(name, Db::in_memory().unwrap())
 }
 
 /// A website with a feed whose number of posts can be changed.
@@ -94,8 +94,9 @@ impl Reader {
     async fn with_db(db: Db) -> Self {
         let app = App::new(
             client(),
-            vec![User::new("me", None, db)],
+            vec![User::new("", db)],
             vec!["reader.lan".into()],
+            None,
         );
         Self {
             url: serve(router(app)).await,
@@ -319,7 +320,7 @@ async fn other_websites_are_kept_out() {
 
 #[tokio::test]
 async fn a_password_locks_everything_but_the_ping() {
-    let app = App::new(client(), vec![user("rustread", "s3cret:é")], vec![]);
+    let app = App::new(client(), vec![user("")], vec![], Some("s3cret:é".into()));
     let url = serve(router(app)).await;
     let get = |path: &str| client().get(format!("{url}{path}"));
     for path in ["/", "/app.js", "/api/feeds", "/api/opml"] {
@@ -346,40 +347,42 @@ async fn a_password_locks_everything_but_the_ping() {
 }
 
 #[tokio::test]
-async fn users_have_separate_feeds() {
+async fn people_have_separate_pages() {
     let site = Site::start(2).await;
-    let people = vec![user("sam", "one"), user("alex", "two")];
-    let url = serve(router(App::new(client(), people, vec![]))).await;
-    let call = async |method: Method, path: &str, name: &str, password: &str, body: Value| {
-        let request = client().request(method, format!("{url}/api/{path}"));
-        let request = request
-            .basic_auth(name, Some(password))
-            .header("x-rustread", "1");
-        request.json(&body).send().await.unwrap()
+    let people = vec![user("Sam"), user("Alex")];
+    let url = serve(router(App::new(client(), people, vec![], None))).await;
+    let call = async |method: Method, path: &str, body: Value| {
+        let request = client().request(method, format!("{url}{path}"));
+        let request = request.header("x-rustread", "1").json(&body);
+        request.send().await.unwrap()
     };
-    let feed = json!({ "url": site.url });
-    let added = call(Method::POST, "feeds", "Sam", "one", feed.clone()).await;
-    assert_eq!(added.status(), 200);
+    let get = async |path: &str| call(Method::GET, path, Value::Null).await;
 
-    let feeds = async |name: &str, password: &str| -> Value {
-        let response = call(Method::GET, "feeds", name, password, Value::Null).await;
+    let picker = get("/").await.text().await.unwrap();
+    assert!(picker.contains("href=\"/Sam/\"") && picker.contains("href=\"/Alex/\""));
+    // However it is typed, the address leads to the person's page.
+    let page = get("/alex").await;
+    assert_eq!(page.url().path(), "/Alex/");
+    assert_eq!(page.status(), 200);
+    for missing in ["/nobody", "/nobody/", "/nobody/api/feeds", "/api/feeds"] {
+        assert_eq!(get(missing).await.status(), 404, "{missing}");
+    }
+
+    let feeds = async |name: &str| -> Value {
+        let response = get(&format!("/{name}/api/feeds")).await;
         response.json().await.unwrap()
     };
-    assert_eq!(
-        feeds("alex", "two").await,
-        json!({ "feeds": [], "user": "alex" })
-    );
+    let feed = json!({ "url": site.url });
+    let added = call(Method::POST, "/Sam/api/feeds", feed.clone()).await;
+    assert_eq!(added.status(), 200);
+    assert_eq!(feeds("Alex").await, json!({ "feeds": [], "user": "Alex" }));
     let edit = json!({ "read": true });
-    let other = call(Method::PATCH, "items/1", "alex", "two", edit.clone()).await;
+    let other = call(Method::PATCH, "/Alex/api/items/1", edit.clone()).await;
     assert_eq!(other.status(), 404);
 
     // The same feed can be followed by both without sharing what was read.
-    call(Method::POST, "feeds", "alex", "two", feed).await;
-    call(Method::PATCH, "items/1", "alex", "two", edit).await;
-    assert_eq!(feeds("alex", "two").await["feeds"][0]["unread"], 1);
-    assert_eq!(feeds("sam", "one").await["feeds"][0]["unread"], 2);
-
-    // One person's password does not open another's account.
-    let mixed = call(Method::GET, "feeds", "sam", "two", Value::Null).await;
-    assert_eq!(mixed.status(), 401);
+    call(Method::POST, "/Alex/api/feeds", feed).await;
+    call(Method::PATCH, "/alex/api/items/1", edit).await;
+    assert_eq!(feeds("Alex").await["feeds"][0]["unread"], 1);
+    assert_eq!(feeds("sam").await["feeds"][0]["unread"], 2);
 }

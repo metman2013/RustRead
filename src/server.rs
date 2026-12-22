@@ -3,12 +3,15 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{
+    DefaultBodyLimit, FromRequestParts, Path, Query, RawPathParams, Request, State,
+};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, patch, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD as STANDARD;
 use reqwest::Client;
@@ -36,17 +39,23 @@ pub struct App {
     pub users: Vec<Arc<User>>,
     /// Extra host names (besides IP addresses and localhost) to answer to.
     pub allowed_hosts: Vec<String>,
+    /// Shared by everyone; any user name goes with it.
+    pub password: Option<String>,
 }
 
 impl App {
-    /// `users` is either one user without a password or any number with one.
-    pub fn new(client: Client, users: Vec<User>, allowed_hosts: Vec<String>) -> Arc<Self> {
+    pub fn new(
+        client: Client,
+        users: Vec<User>,
+        allowed_hosts: Vec<String>,
+        password: Option<String>,
+    ) -> Arc<Self> {
         assert!(!users.is_empty());
-        assert!(users.len() == 1 || users.iter().all(|u| u.password.is_some()));
         Arc::new(Self {
             client,
             users: users.into_iter().map(Arc::new).collect(),
             allowed_hosts,
+            password,
         })
     }
 
@@ -56,11 +65,15 @@ impl App {
         feed::refresh_all(&user.db, &self.client).await
     }
 
-    /// Finds who a request is from. Without a password it is always the owner.
-    fn user(&self, headers: &HeaderMap) -> Option<&Arc<User>> {
-        if self.users[0].password.is_none() {
-            return self.users.first();
-        }
+    /// Whether people have names, and so a page each.
+    fn has_people(&self) -> bool {
+        !self.users[0].name.is_empty()
+    }
+}
+
+/// Whether a request carries the right password.
+fn password_matches(headers: &HeaderMap, password: &str) -> bool {
+    let given = || {
         let header = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
         let (scheme, credentials) = header.split_once(' ')?;
         if !scheme.eq_ignore_ascii_case("basic") {
@@ -68,18 +81,43 @@ impl App {
         }
         let credentials = STANDARD.decode(credentials.trim()).ok()?;
         let colon = credentials.iter().position(|b| *b == b':')?;
-        let name = std::str::from_utf8(&credentials[..colon]).ok()?;
-        self.users.iter().find(|u| {
-            let password = u.password.as_deref().unwrap_or_default();
-            u.name.eq_ignore_ascii_case(name.trim())
-                && same(&credentials[colon + 1..], password.as_bytes())
-        })
-    }
+        Some(credentials[colon + 1..].to_vec())
+    };
+    given().is_some_and(|given| same(&given, password.as_bytes()))
 }
 
 type Shared = State<Arc<App>>;
-/// The logged-in user, put there by `guard`.
-type Me = Extension<Arc<User>>;
+
+/// The person whose page a request belongs to, according to its address.
+struct Me(Arc<User>);
+
+impl std::ops::Deref for Me {
+    type Target = User;
+    fn deref(&self) -> &User {
+        &self.0
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Me {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
+        let params = RawPathParams::from_request_parts(parts, app).await?;
+        let name = params.iter().find(|(key, _)| *key == "user");
+        let name = name.map_or("", |(_, name)| name);
+        let mut users = app.users.iter();
+        match users.find(|u| u.name.eq_ignore_ascii_case(name)) {
+            Some(user) => Ok(Self(user.clone())),
+            None => Err(ApiError(StatusCode::NOT_FOUND, "no such user".into())),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: i64,
+}
+
 type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
 pub struct ApiError(StatusCode, String);
@@ -106,86 +144,117 @@ fn found(found: bool) -> ApiResult {
     }
 }
 
-pub fn router(app: Arc<App>) -> Router {
-    let asset = |kind: &'static str, body: &'static str| {
-        get(move || async move {
-            let headers = [
-                (header::CONTENT_TYPE, kind),
-                (header::CACHE_CONTROL, "no-cache"),
-            ];
-            (headers, body)
+fn asset(kind: &'static str, body: &'static str) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (headers, body).into_response()
+}
+
+async fn reader_page() -> Response {
+    asset(
+        "text/html; charset=utf-8",
+        include_str!("../web/index.html"),
+    )
+}
+
+/// Relative to the page it is linked from, so an installed app opens there.
+async fn manifest() -> Response {
+    asset(
+        "application/manifest+json",
+        include_str!("../web/manifest.json"),
+    )
+}
+
+async fn people_page(State(app): Shared) -> Html<String> {
+    let people: String = app
+        .users
+        .iter()
+        // Names are plain letters, digits, '-' and '_', so need no escaping.
+        .map(|u| {
+            let (name, initial) = (&u.name, &u.name[..1]);
+            format!("<a href=\"/{name}/\"><span aria-hidden=\"true\">{initial}</span>{name}</a>")
         })
-    };
-    Router::new()
+        .collect();
+    Html(include_str!("../web/people.html").replace("{people}", &people))
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let api = Router::new()
+        .route("/feeds", get(list_feeds).post(add_feed))
+        .route("/feeds/{id}", patch(edit_feed).delete(delete_feed))
+        .route("/items", get(list_items))
+        .route("/items/{id}", get(get_item).patch(edit_item))
+        .route("/mark-read", post(mark_read))
+        .route("/refresh", post(refresh))
         .route(
-            "/",
-            asset(
-                "text/html; charset=utf-8",
-                include_str!("../web/index.html"),
-            ),
-        )
-        .route(
-            "/app.js",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_str!("../web/app.js"),
-            ),
-        )
-        .route(
-            "/style.css",
-            asset("text/css; charset=utf-8", include_str!("../web/style.css")),
-        )
-        .route(
-            "/icon.svg",
-            asset("image/svg+xml", include_str!("../web/icon.svg")),
-        )
-        .route(
-            "/manifest.json",
-            asset(
-                "application/manifest+json",
-                include_str!("../web/manifest.json"),
-            ),
-        )
-        .route("/api/ping", get(|| async { "rustread" }))
-        .route("/api/feeds", get(list_feeds).post(add_feed))
-        .route("/api/feeds/{id}", patch(edit_feed).delete(delete_feed))
-        .route("/api/items", get(list_items))
-        .route("/api/items/{id}", get(get_item).patch(edit_item))
-        .route("/api/mark-read", post(mark_read))
-        .route("/api/refresh", post(refresh))
-        .route(
-            "/api/opml",
+            "/opml",
             get(export_opml)
                 .post(import_opml)
                 .layer(DefaultBodyLimit::max(MAX_OPML_BYTES)),
+        );
+    let assets = Router::new()
+        .route(
+            "/app.js",
+            get(async || {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/app.js"),
+                )
+            }),
         )
+        .route(
+            "/style.css",
+            get(async || asset("text/css; charset=utf-8", include_str!("../web/style.css"))),
+        )
+        .route(
+            "/icon.svg",
+            get(async || asset("image/svg+xml", include_str!("../web/icon.svg"))),
+        )
+        .route("/api/ping", get(async || "rustread"));
+    // The page only uses relative addresses, so it works in either place.
+    let pages = if app.has_people() {
+        Router::new()
+            .route("/", get(people_page))
+            .route(
+                "/{user}",
+                get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
+            )
+            .route("/{user}/", get(async |_: Me| reader_page().await))
+            .route("/{user}/manifest.json", get(manifest))
+            .nest("/{user}/api", api)
+    } else {
+        Router::new()
+            .route("/", get(reader_page))
+            .route("/manifest.json", get(manifest))
+            .nest("/api", api)
+    };
+    assets
+        .merge(pages)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
 /// Checks the password if there is one, and makes sure other websites open in the
 /// same browser cannot reach the API by DNS rebinding or cross-site requests.
-async fn guard(State(app): Shared, mut request: Request, next: Next) -> Response {
+async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     // The ping reveals nothing and lets monitoring work without a password.
     if request.uri().path() != "/api/ping" {
-        let Some(user) = app.user(request.headers()) else {
-            let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"RustRead\"")];
-            let error = ApiError(
-                StatusCode::UNAUTHORIZED,
-                "wrong user name or password".into(),
-            );
-            return (challenge, error).into_response();
-        };
-        // Not needed with a password: browsers never send it to a rebound name.
-        if user.password.is_none() && !host_allowed(request.headers(), &app.allowed_hosts) {
+        if let Some(password) = &app.password {
+            if !password_matches(request.headers(), password) {
+                let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"RustRead\"")];
+                let error = ApiError(StatusCode::UNAUTHORIZED, "wrong password".into());
+                return (challenge, error).into_response();
+            }
+        } else if !host_allowed(request.headers(), &app.allowed_hosts) {
+            // Not needed with a password: browsers never send it to a rebound name.
             return ApiError(
                 StatusCode::FORBIDDEN,
-                "unknown host name; set a password or use --allow-host".into(),
+                "unknown host name; add it to RUSTREAD_HOSTS or --allow-host".into(),
             )
             .into_response();
         }
-        let user = user.clone();
-        request.extensions_mut().insert(user);
     }
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
     if !safe && !request.headers().contains_key(CLIENT_HEADER) {
@@ -223,10 +292,10 @@ fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
         || allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
 }
 
-async fn list_feeds(Extension(me): Me) -> ApiResult {
+async fn list_feeds(me: Me) -> ApiResult {
     Ok(Json(json!({
         "feeds": me.db.feeds()?,
-        "user": me.password.is_some().then_some(&me.name),
+        "user": me.name,
     })))
 }
 
@@ -236,7 +305,7 @@ struct NewFeed {
     folder: Option<String>,
 }
 
-async fn add_feed(State(app): Shared, Extension(me): Me, Json(new): Json<NewFeed>) -> ApiResult {
+async fn add_feed(State(app): Shared, me: Me, Json(new): Json<NewFeed>) -> ApiResult {
     let (id, added) = feed::subscribe(&me.db, &app.client, &new.url, new.folder.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
@@ -249,18 +318,14 @@ struct FeedEdit {
     folder: Option<String>,
 }
 
-async fn edit_feed(
-    Extension(me): Me,
-    Path(id): Path<i64>,
-    Json(edit): Json<FeedEdit>,
-) -> ApiResult {
+async fn edit_feed(me: Me, Path(Id { id }): Path<Id>, Json(edit): Json<FeedEdit>) -> ApiResult {
     found(
         me.db
             .edit_feed(id, edit.title.as_deref(), edit.folder.as_deref())?,
     )
 }
 
-async fn delete_feed(Extension(me): Me, Path(id): Path<i64>) -> ApiResult {
+async fn delete_feed(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
     found(me.db.delete_feed(id)?)
 }
 
@@ -271,7 +336,7 @@ struct PageQuery {
 }
 
 async fn list_items(
-    Extension(me): Me,
+    me: Me,
     Query(filter): Query<Filter>,
     Query(page): Query<PageQuery>,
 ) -> ApiResult {
@@ -286,7 +351,7 @@ async fn list_items(
     ))
 }
 
-async fn get_item(Extension(me): Me, Path(id): Path<i64>) -> ApiResult {
+async fn get_item(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
     match me.db.item_content(id)? {
         Some(content) => Ok(Json(json!({ "content": content }))),
         None => found(false),
@@ -299,11 +364,7 @@ struct ItemEdit {
     starred: Option<bool>,
 }
 
-async fn edit_item(
-    Extension(me): Me,
-    Path(id): Path<i64>,
-    Json(edit): Json<ItemEdit>,
-) -> ApiResult {
+async fn edit_item(me: Me, Path(Id { id }): Path<Id>, Json(edit): Json<ItemEdit>) -> ApiResult {
     found(me.db.set_item(id, edit.read, edit.starred)?)
 }
 
@@ -313,16 +374,16 @@ struct MarkRead {
     up_to: i64,
 }
 
-async fn mark_read(Extension(me): Me, Json(request): Json<MarkRead>) -> ApiResult {
+async fn mark_read(me: Me, Json(request): Json<MarkRead>) -> ApiResult {
     let marked = me.db.mark_read(&request.filter, request.up_to)?;
     Ok(Json(json!({ "marked": marked })))
 }
 
-async fn refresh(State(app): Shared, Extension(me): Me) -> ApiResult {
+async fn refresh(State(app): Shared, me: Me) -> ApiResult {
     Ok(Json(json!(app.refresh(&me).await?)))
 }
 
-async fn export_opml(Extension(me): Me) -> ApiResult<impl IntoResponse> {
+async fn export_opml(me: Me) -> ApiResult<impl IntoResponse> {
     let headers = [
         (header::CONTENT_TYPE, "text/x-opml; charset=utf-8"),
         (
@@ -334,7 +395,7 @@ async fn export_opml(Extension(me): Me) -> ApiResult<impl IntoResponse> {
 }
 
 /// Adds the subscriptions; the client then asks for a refresh to fill them.
-async fn import_opml(Extension(me): Me, body: String) -> ApiResult {
+async fn import_opml(me: Me, body: String) -> ApiResult {
     let subscriptions = opml::parse(&body)
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     let mut added = 0;

@@ -6,7 +6,7 @@ Windows), and read in your browser. Your feeds live in one SQLite file.
 
 - RSS, Atom and JSON Feed; just type a website's address and it finds the feed
 - WEBTOON comics: paste the link of a series or any episode to follow it
-- Several users, each with their own feeds
+- Several people, each with their own page and feeds
 - Folders, stars, search, unread counts
 - Google Reader's keyboard shortcuts (`j`, `k`, `s`, `m`, `v`, ... press `?`)
 - OPML import and export, to move in from or out to other readers
@@ -14,40 +14,38 @@ Windows), and read in your browser. Your feeds live in one SQLite file.
 
 ## Host it with Docker
 
-```sh
-echo "RUSTREAD_PASSWORD=pick-a-long-one" > .env
-docker compose up -d
-```
-
-Open `http://<your server>:7878` and log in as `rustread` with that password.
-
-To share it, add lines like these to `.env` and run `docker compose up -d`
-again. Everyone gets their own feeds, stars and read items:
+Put the settings you want in a file named `.env`, all of them optional:
 
 ```
-RUSTREAD_USER=sam
-RUSTREAD_USERS=alex:another-long-one,kim:a-third-one
+RUSTREAD_USERS=Sam,Alex
+RUSTREAD_HOSTS=rss.example.com
+RUSTREAD_PASSWORD=pick-a-long-one
 ```
 
-`RUSTREAD_USER` renames the first user, who keeps the existing feeds. Extra
-users' passwords cannot contain commas. Renaming an extra user starts them
-afresh; removing one keeps their feeds on disk.
+Then run `docker compose up -d` and open `http://<your server>:7878`.
+
+- **`RUSTREAD_USERS`**: the start page asks who is reading, and everyone has
+  their own feeds at `/Sam/`, `/Alex/` and so on. Anyone can open anyone's page.
+  The first person takes over the feeds from before there were names. Renaming
+  someone starts them afresh; removing them keeps their feeds on disk.
+- **`RUSTREAD_HOSTS`**: the name you reach it by, if not an IP address.
+- **`RUSTREAD_PASSWORD`**: one password for everybody. **Without it, anyone who
+  can reach the server can read and change everything**, so keep it to a network
+  you trust.
 
 Everything is kept in the `rustread-data` volume, so rebuilding is safe. To
 update, run `git pull && docker compose up -d --build`.
 
-On the internet, put it behind a reverse proxy that provides HTTPS; otherwise
-the password travels unencrypted. With [Caddy](https://caddyserver.com) that is
-all of:
+For a proper address, put a reverse proxy such as [Caddy](https://caddyserver.com)
+in front. This one only lets the local network in:
 
 ```
-feeds.example.com {
-    reverse_proxy localhost:7878
+rss.example.com {
+    @outside not remote_ip private_ranges
+    abort @outside
+    reverse_proxy <your server>:7878
 }
 ```
-
-and changing the port in `compose.yaml` to `127.0.0.1:7878:7878`, so that the
-proxy is the only way in.
 
 ## Run it on your computer
 
@@ -68,8 +66,7 @@ or `cargo install --path .` and then `rustread`. It opens
 | `--no-open` | Do not open the browser |
 | `--host <IP>` | Address to listen on (default 127.0.0.1) |
 | `--password <PASSWORD>` | Ask for a password; better set as `RUSTREAD_PASSWORD` |
-| `--user <NAME>` | Name to log in with (default `rustread`) |
-| `--users <LIST>` | More people; better set as `RUSTREAD_USERS` |
+| `--users <NAMES>` | Who is reading, as `Name,Name` |
 | `--allow-host <NAME>` | Without a password, also answer to this host name |
 
 ## Develop
@@ -82,7 +79,7 @@ cargo clippy --all-targets
 - `src/feed.rs`: fetching, parsing, sanitizing and discovering feeds
 - `src/db.rs`: SQLite storage
 - `src/opml.rs`: import and export
-- `src/users.rs`: who can log in; each user has a database of their own
+- `src/users.rs`: the people sharing it; each has a database of their own
 - `src/server.rs`: HTTP API
 - `web/`: the interface, plain HTML, CSS and JavaScript compiled into the program
 - `tests/app.rs`: end-to-end tests against a local website

@@ -6,18 +6,18 @@
   <meta name="color-scheme" content="light dark">
   <title>RustRead</title>
   <link rel="icon" href="/icon.svg">
-  <link rel="manifest" href="/manifest.json">
+  <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <aside id="sidebar">
-    <header><img src="/icon.svg" alt="" width="26" height="26"><h1>RustRead</h1><span class="spacer"></span><span id="user" title="Logged in as"></span></header>
+    <header><img src="/icon.svg" alt="" width="26" height="26"><h1>RustRead</h1><span class="spacer"></span><a id="user" href="/" title="Switch person"></a></header>
     <button id="subscribe" class="primary">Subscribe</button>
     <nav id="nav" aria-label="Subscriptions"></nav>
     <footer>
       <button id="import">Import</button>
-      <a href="/api/opml" download="rustread.opml">Export</a>
+      <a href="api/opml" download="rustread.opml">Export</a>
       <button id="help">Shortcuts</button>
       <input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden>
     </footer>

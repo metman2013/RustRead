@@ -1,5 +1,5 @@
-//! The people sharing this reader. Each has a database file of their own, so
-//! nobody's subscriptions or read items can end up in front of someone else.
+//! The people sharing this reader. Each has a page and a database file of
+//! their own. Picking a person is a convenience, not a login.
 
 use std::path::{Path, PathBuf};
 
@@ -7,68 +7,73 @@ use anyhow::{Context, Result, bail};
 
 use crate::db::Db;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Login {
-    /// Lowercase; phones like to capitalize what people type.
-    pub name: String,
-    pub password: String,
-}
-
 pub struct User {
+    /// As shown on screen. Addresses and file names ignore its case.
     pub name: String,
-    /// Without a password there is no login. Only possible for a single user.
-    pub password: Option<String>,
     pub db: Db,
     /// Held while refreshing, so that runs do not overlap.
     pub refreshing: tokio::sync::Mutex<()>,
 }
 
 impl User {
-    pub fn new(name: &str, password: Option<String>, db: Db) -> Self {
+    pub fn new(name: &str, db: Db) -> Self {
         Self {
-            name: name.to_lowercase(),
-            password,
+            name: name.to_owned(),
             db,
             refreshing: Default::default(),
         }
     }
 }
 
-/// Names become part of a file name, so be strict about them.
-pub fn check_name(name: &str) -> Result<String> {
-    let valid = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if name.is_empty() || !name.chars().all(valid) {
-        bail!("user names can only contain letters a-z, digits, '-' and '_', not {name:?}");
-    }
-    Ok(name.to_lowercase())
-}
-
-/// Parses `name:password,name:password`. Errors never repeat a password.
-pub fn parse_logins(list: &str) -> Result<Vec<Login>> {
-    let mut logins: Vec<Login> = Vec::new();
-    for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        let (name, password) = entry
-            .split_once(':')
-            .context("extra users must be written as name:password,name:password")?;
-        let name = check_name(name.trim())?;
-        if password.is_empty() {
-            bail!("the user {name} needs a password");
+/// Parses `Name,Name`. Names become part of addresses and file names, so be
+/// strict about them.
+pub fn parse_names(list: &str) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        if name.contains(':') {
+            // Formerly `name:password`; do not print it.
+            bail!("list only the names of the users, without passwords");
         }
-        if logins.iter().any(|l| l.name == name) {
+        let valid = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if !name.chars().all(valid) {
+            bail!("user names can only contain letters a-z, digits, '-' and '_', not {name:?}");
+        }
+        if name.eq_ignore_ascii_case("api") {
+            bail!("the user name {name:?} is reserved");
+        }
+        if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             bail!("the user {name} is listed twice");
         }
-        logins.push(Login {
-            name,
-            password: password.to_owned(),
-        });
+        names.push(name.to_owned());
     }
-    Ok(logins)
+    Ok(names)
 }
 
-/// Where an extra user's feeds are kept: `rustread-alex.db` beside `rustread.db`.
-pub fn db_path(main: &Path, name: &str) -> PathBuf {
+/// Where a person's feeds are kept: `rustread-alex.db` beside `rustread.db`.
+fn db_path(main: &Path, name: &str) -> PathBuf {
     let stem = main.file_stem().unwrap_or_default().to_string_lossy();
-    main.with_file_name(format!("{stem}-{name}.db"))
+    main.with_file_name(format!("{stem}-{}.db", name.to_lowercase()))
+}
+
+/// Opens everyone's database. Without names there is a single nameless user
+/// of the `main` file. When names are first given, that file becomes the first
+/// person's, so they keep the feeds collected so far.
+pub fn open(main: &Path, names: &[String]) -> Result<Vec<User>> {
+    let open =
+        |path: &Path| Db::open(path).with_context(|| format!("could not open {}", path.display()));
+    let Some(first) = names.first() else {
+        return Ok(vec![User::new("", open(main)?)]);
+    };
+    let first = db_path(main, first);
+    if main.exists() && !first.exists() {
+        drop(open(main)?); // merges the write-ahead log into the file
+        std::fs::rename(main, &first)
+            .with_context(|| format!("could not rename {}", main.display()))?;
+    }
+    names
+        .iter()
+        .map(|name| Ok(User::new(name, open(&db_path(main, name))?)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -76,33 +81,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_logins() {
-        let logins = parse_logins("Alex:a:b, sam:pw,").unwrap();
-        let got: Vec<_> = logins
-            .iter()
-            .map(|l| (l.name.as_str(), l.password.as_str()))
-            .collect();
-        assert_eq!(got, [("alex", "a:b"), ("sam", "pw")]);
-        assert!(parse_logins("").unwrap().is_empty());
-    }
-
-    #[test]
-    fn rejects_bad_logins_without_leaking_passwords() {
-        for bad in [
-            "../x:secret",
-            ":secret",
-            "alex:secret,ALEX:secret",
-            "secret",
-        ] {
-            let error = format!("{:#}", parse_logins(bad).unwrap_err());
-            assert!(!error.contains("secret"), "{error}");
+    fn parses_names() {
+        assert_eq!(parse_names(" Sam, alex,").unwrap(), ["Sam", "alex"]);
+        assert!(parse_names("").unwrap().is_empty());
+        for bad in ["../x", "a b", "alex,ALEX", "API", "<b>"] {
+            assert!(parse_names(bad).is_err(), "{bad}");
         }
-        assert!(parse_logins("alex:").is_err());
+        let error = parse_names("alex:secret").unwrap_err().to_string();
+        assert!(!error.contains("secret"));
     }
 
     #[test]
-    fn each_user_has_a_file() {
-        let path = db_path(Path::new("/data/rustread.db"), "alex");
-        assert_eq!(path, Path::new("/data/rustread-alex.db"));
+    fn the_first_person_takes_over_existing_feeds_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("rustread.db");
+        let names = |list| parse_names(list).unwrap();
+        let count = |user: &User| user.db.feeds().unwrap().len();
+
+        let alone = open(&main, &[]).unwrap();
+        alone[0]
+            .db
+            .add_feed("https://x.example/", "X", None)
+            .unwrap();
+        drop(alone);
+
+        let both = open(&main, &names("Sam,Alex")).unwrap();
+        assert_eq!((count(&both[0]), count(&both[1])), (1, 0));
+        drop(both);
+        assert!(!main.exists());
+
+        // Changing the order later does not mix people up.
+        let both = open(&main, &names("alex,sam")).unwrap();
+        assert_eq!((count(&both[0]), count(&both[1])), (0, 1));
     }
 }

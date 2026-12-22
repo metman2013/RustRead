@@ -2,11 +2,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Parser;
-use rustread::db::Db;
-use rustread::users::{self, User};
-use rustread::{feed, server};
+use rustread::{feed, server, users};
 use tokio::net::TcpListener;
 
 /// A clean, simple feed reader that runs on your own computer.
@@ -21,27 +19,29 @@ struct Args {
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
     host: IpAddr,
 
-    /// User name to log in with
-    #[arg(long, env = "RUSTREAD_USER", default_value = "rustread")]
-    user: String,
-
-    /// Ask for this password. Better set through
-    /// the environment, as other programs can see command lines
-    #[arg(long, env = "RUSTREAD_PASSWORD", hide_env_values = true)]
-    password: Option<String>,
-
-    /// More people, as "name:password,name:password". Each gets their own feeds
+    /// Names of the people sharing this reader, as "Name,Name". Each gets their
+    /// own page and feeds
     #[arg(
         long,
         env = "RUSTREAD_USERS",
-        hide_env_values = true,
-        default_value = ""
+        value_name = "NAMES",
+        hide_env_values = true
     )]
-    #[arg(hide_default_value = true)]
-    users: String,
+    users: Option<String>,
 
-    /// Without a password, a host name to accept besides localhost and IP addresses (repeatable)
-    #[arg(long, value_name = "NAME")]
+    /// Ask for this password, whatever the user name. Better set through the
+    /// environment, as other programs can see command lines
+    #[arg(long, env = "RUSTREAD_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+
+    /// Without a password, host names to accept besides localhost and IP
+    /// addresses (comma-separated or repeated)
+    #[arg(
+        long,
+        env = "RUSTREAD_HOSTS",
+        value_name = "NAME",
+        value_delimiter = ','
+    )]
     allow_host: Vec<String>,
 
     /// Database file [default: in your user data directory]
@@ -106,15 +106,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     // An empty variable means "not set", not "the empty password".
     let password = args.password.filter(|p| !p.is_empty());
-    let name = users::check_name(args.user.trim())?;
-    let others = users::parse_logins(&args.users)?;
-    if !others.is_empty() && password.is_none() {
-        bail!("with several users, {name} needs a password too");
-    }
-    if others.iter().any(|login| login.name == name) {
-        bail!("the user {name} is listed twice");
-    }
-
+    let names = users::parse_names(args.users.as_deref().unwrap_or_default())?;
     let address = SocketAddr::new(args.host, args.port);
     let browse_ip = match args.host {
         ip if !ip.is_unspecified() => ip,
@@ -143,15 +135,11 @@ async fn main() -> Result<()> {
     );
 
     let path = args.db.map_or_else(default_db, Ok)?;
-    let db = Db::open(&path).with_context(|| format!("could not open {}", path.display()))?;
-    let mut people = vec![User::new(&name, password.clone(), db)];
-    for login in others {
-        let path = users::db_path(&path, &login.name);
-        let db = Db::open(&path).with_context(|| format!("could not open {}", path.display()))?;
-        people.push(User::new(&login.name, Some(login.password), db));
-    }
-    let app = server::App::new(feed::client()?, people, args.allow_host);
+    let people = users::open(&path, &names)?;
+    let hosts = args.allow_host.iter().map(|h| h.trim().to_owned());
+    let hosts = hosts.filter(|h| !h.is_empty()).collect();
     let open_to_all = password.is_none() && !args.host.is_loopback();
+    let app = server::App::new(feed::client()?, people, hosts, password);
 
     if args.refresh > 0 {
         let app = app.clone();
@@ -171,7 +159,9 @@ async fn main() -> Result<()> {
     }
 
     println!("RustRead is running at {url} (press Ctrl+C to stop)");
-    println!("Your feeds are stored in {}", path.display());
+    if let Some(folder) = path.parent() {
+        println!("Your feeds are stored in {}", folder.display());
+    }
     if open_to_all {
         println!(
             "Warning: no password is set; anyone who can reach {address} can use this reader."
