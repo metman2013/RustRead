@@ -1,8 +1,10 @@
-# Pushing a tag such as v0.1.0 publishes the container image and a release with
-# the apps. Parts that failed can be run again without redoing the rest.
+# When main gets a version that has no tag yet, this creates the tag and publishes
+# the container image and a release with the apps. Pushing a tag such as v0.1.0
+# does the same. Parts that failed can be run again without redoing the rest.
 name: Release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 permissions:
   contents: read
@@ -12,21 +14,37 @@ env:
   IMAGE: ghcr.io/metman2013/rustread
   RUSTREAD_DEFAULT_SERVER: ${{ vars.RUSTREAD_DEFAULT_SERVER }}
 jobs:
-  release:
-    permissions:
-      contents: write
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: sh .github/release-version.sh >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check that the versions agree
-        run: |
-          for file in Cargo.toml app/Cargo.toml; do
-            grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$file" || { echo "$file has another version"; exit 1; }
-          done
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+
+  release:
+    needs: [version, test]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
       - name: Create the release
         run: |
           cat > notes.md <<END
-          **Server:** \`$IMAGE:${GITHUB_REF_NAME#v}\`, for ordinary (amd64) and ARM (arm64) machines. See [how to host it](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#host-it-with-docker).
+          **Server:** \`$IMAGE:$VERSION\`, for ordinary (amd64) and ARM (arm64) machines. See [how to host it](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#host-it-with-docker).
 
           **Apps:** connect to your server, or run a reader of their own.
 
@@ -39,9 +57,12 @@ jobs:
 
           The apps are not registered with Microsoft, Apple or Google, so systems warn before installing them.
           END
-          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --verify-tag --title "RustRead ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release view "v$VERSION" || gh release create "v$VERSION" --target "$GITHUB_SHA" --title "RustRead $VERSION" --notes-file notes.md
 
   image:
+    needs: [version, test]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     permissions:
       contents: read
       packages: write
@@ -54,24 +75,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" .
-      - run: docker run --rm "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}" --version
+      - run: docker build -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
+      - run: docker run --rm "$IMAGE:$VERSION-${{ matrix.arch }}" --version
       - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: docker push "$IMAGE:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+      - run: docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
 
   image-tags:
-    needs: image
+    needs: [version, image]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     permissions:
       packages: write
     runs-on: ubuntu-latest
     steps:
       - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - run: |
-          version="$IMAGE:${GITHUB_REF_NAME#v}"
+          version="$IMAGE:$VERSION"
           docker buildx imagetools create -t "$version" -t "$IMAGE:latest" "$version-amd64" "$version-arm64"
 
   desktop:
-    needs: release
+    needs: [version, release]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     permissions:
       contents: write
     strategy:
@@ -92,10 +117,10 @@ jobs:
       - run: npm run tauri -- build --ci -- --locked
       - run: |
           shopt -s nullglob
-          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}
+          gh release upload "v$VERSION" --clobber target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}
 
   android:
-    needs: release
+    needs: [version, release]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -103,6 +128,7 @@ jobs:
       run:
         working-directory: app
     env:
+      VERSION: ${{ needs.version.outputs.version }}
       ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
     steps:
       - name: Check for the signing key
@@ -123,6 +149,6 @@ jobs:
           sh android/prepare.sh
           npm run tauri -- android build --ci --apk --target aarch64
       - run: |
-          apk="$RUNNER_TEMP/RustRead_${GITHUB_REF_NAME#v}_android.apk"
+          apk="$RUNNER_TEMP/RustRead_${VERSION}_android.apk"
           sh android/sign.sh "$apk"
-          gh release upload "$GITHUB_REF_NAME" --clobber "$apk"
+          gh release upload "v$VERSION" --clobber "$apk"
