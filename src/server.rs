@@ -1,0 +1,300 @@
+//! The HTTP API and the embedded web interface.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::db::{Db, Filter};
+use crate::{feed, opml};
+
+const PAGE_SIZE: u32 = 50;
+const MAX_OPML_BYTES: usize = 10 * 1024 * 1024;
+
+/// Sent by our own page on every change. Other sites cannot add it without a
+/// CORS preflight, which this server never grants.
+const CLIENT_HEADER: &str = "x-rustread";
+
+/// Feed content is sanitized before storage; this is the second line of defence.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+    connect-src 'self'; manifest-src 'self'; img-src 'self' http: https: data:; \
+    media-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+pub struct App {
+    pub db: Db,
+    pub client: Client,
+    /// Extra host names (besides IP addresses and localhost) to answer to.
+    pub allowed_hosts: Vec<String>,
+    refreshing: tokio::sync::Mutex<()>,
+}
+
+impl App {
+    pub fn new(db: Db, client: Client, allowed_hosts: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            client,
+            allowed_hosts,
+            refreshing: Default::default(),
+        })
+    }
+
+    /// Refreshes all feeds, one run at a time.
+    pub async fn refresh(&self) -> anyhow::Result<feed::RefreshSummary> {
+        let _guard = self.refreshing.lock().await;
+        feed::refresh_all(&self.db, &self.client).await
+    }
+}
+
+type Shared = State<Arc<App>>;
+type ApiResult<T = Json<Value>> = Result<T, ApiError>;
+
+pub struct ApiError(StatusCode, String);
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(error: E) -> Self {
+        let error = error.into();
+        eprintln!("internal error: {error:#}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+fn found(found: bool) -> ApiResult {
+    if found {
+        Ok(Json(json!({})))
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "not found".into()))
+    }
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let asset = |kind: &'static str, body: &'static str| {
+        get(move || async move {
+            let headers = [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "no-cache"),
+            ];
+            (headers, body)
+        })
+    };
+    Router::new()
+        .route(
+            "/",
+            asset(
+                "text/html; charset=utf-8",
+                include_str!("../web/index.html"),
+            ),
+        )
+        .route(
+            "/app.js",
+            asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../web/app.js"),
+            ),
+        )
+        .route(
+            "/style.css",
+            asset("text/css; charset=utf-8", include_str!("../web/style.css")),
+        )
+        .route(
+            "/icon.svg",
+            asset("image/svg+xml", include_str!("../web/icon.svg")),
+        )
+        .route(
+            "/manifest.json",
+            asset(
+                "application/manifest+json",
+                include_str!("../web/manifest.json"),
+            ),
+        )
+        .route("/api/ping", get(|| async { "rustread" }))
+        .route("/api/feeds", get(list_feeds).post(add_feed))
+        .route("/api/feeds/{id}", patch(edit_feed).delete(delete_feed))
+        .route("/api/items", get(list_items))
+        .route("/api/items/{id}", get(get_item).patch(edit_item))
+        .route("/api/mark-read", post(mark_read))
+        .route("/api/refresh", post(refresh))
+        .route(
+            "/api/opml",
+            get(export_opml)
+                .post(import_opml)
+                .layer(DefaultBodyLimit::max(MAX_OPML_BYTES)),
+        )
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+/// There is no login, so make sure other websites open in the same browser
+/// cannot reach the API through DNS rebinding or cross-site requests.
+async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
+    if !host_allowed(request.headers(), &app.allowed_hosts) {
+        return ApiError(
+            StatusCode::FORBIDDEN,
+            "unknown host name; start RustRead with --allow-host to use it".into(),
+        )
+        .into_response();
+    }
+    let safe = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !safe && !request.headers().contains_key(CLIENT_HEADER) {
+        let message = format!("the {CLIENT_HEADER} header is required");
+        return ApiError(StatusCode::FORBIDDEN, message).into_response();
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    // Rebinding needs a name to rebind, so plain addresses are always fine.
+    name.parse::<IpAddr>().is_ok()
+        || name.eq_ignore_ascii_case("localhost")
+        || allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
+}
+
+async fn list_feeds(State(app): Shared) -> ApiResult {
+    Ok(Json(json!({ "feeds": app.db.feeds()? })))
+}
+
+#[derive(Deserialize)]
+struct NewFeed {
+    url: String,
+    folder: Option<String>,
+}
+
+async fn add_feed(State(app): Shared, Json(new): Json<NewFeed>) -> ApiResult {
+    let (id, added) = feed::subscribe(&app.db, &app.client, &new.url, new.folder.as_deref())
+        .await
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    Ok(Json(json!({ "id": id, "added": added })))
+}
+
+#[derive(Deserialize)]
+struct FeedEdit {
+    title: Option<String>,
+    folder: Option<String>,
+}
+
+async fn edit_feed(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Json(edit): Json<FeedEdit>,
+) -> ApiResult {
+    found(
+        app.db
+            .edit_feed(id, edit.title.as_deref(), edit.folder.as_deref())?,
+    )
+}
+
+async fn delete_feed(State(app): Shared, Path(id): Path<i64>) -> ApiResult {
+    found(app.db.delete_feed(id)?)
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    before_published: Option<i64>,
+    before_id: Option<i64>,
+}
+
+async fn list_items(
+    State(app): Shared,
+    Query(filter): Query<Filter>,
+    Query(page): Query<PageQuery>,
+) -> ApiResult {
+    // Read first: an item stored in between must not count as shown.
+    let newest_id = app.db.newest_item_id()?;
+    let before = page.before_published.zip(page.before_id);
+    let mut items = app.db.items(&filter, before, PAGE_SIZE + 1)?;
+    let more = items.len() > PAGE_SIZE as usize;
+    items.truncate(PAGE_SIZE as usize);
+    Ok(Json(
+        json!({ "items": items, "more": more, "newest_id": newest_id }),
+    ))
+}
+
+async fn get_item(State(app): Shared, Path(id): Path<i64>) -> ApiResult {
+    match app.db.item_content(id)? {
+        Some(content) => Ok(Json(json!({ "content": content }))),
+        None => found(false),
+    }
+}
+
+#[derive(Deserialize)]
+struct ItemEdit {
+    read: Option<bool>,
+    starred: Option<bool>,
+}
+
+async fn edit_item(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Json(edit): Json<ItemEdit>,
+) -> ApiResult {
+    found(app.db.set_item(id, edit.read, edit.starred)?)
+}
+
+#[derive(Deserialize)]
+struct MarkRead {
+    filter: Filter,
+    up_to: i64,
+}
+
+async fn mark_read(State(app): Shared, Json(request): Json<MarkRead>) -> ApiResult {
+    let marked = app.db.mark_read(&request.filter, request.up_to)?;
+    Ok(Json(json!({ "marked": marked })))
+}
+
+async fn refresh(State(app): Shared) -> ApiResult {
+    Ok(Json(json!(app.refresh().await?)))
+}
+
+async fn export_opml(State(app): Shared) -> ApiResult<impl IntoResponse> {
+    let headers = [
+        (header::CONTENT_TYPE, "text/x-opml; charset=utf-8"),
+        (
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"rustread.opml\"",
+        ),
+    ];
+    Ok((headers, opml::export(&app.db.feeds()?)))
+}
+
+/// Adds the subscriptions; the client then asks for a refresh to fill them.
+async fn import_opml(State(app): Shared, body: String) -> ApiResult {
+    let subscriptions = opml::parse(&body)
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    let mut added = 0;
+    for s in &subscriptions {
+        let (_, new) = app.db.add_feed(&s.url, &s.title, s.folder.as_deref())?;
+        added += usize::from(new);
+    }
+    Ok(Json(
+        json!({ "added": added, "existing": subscriptions.len() - added }),
+    ))
+}

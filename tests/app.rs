@@ -1,0 +1,309 @@
+//! Runs the real server against a local website and talks to it over HTTP.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse};
+use axum::routing::get;
+use reqwest::{Client, Method};
+use rustread::db::Db;
+use rustread::server::{App, router};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+async fn serve(router: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+
+fn client() -> Client {
+    Client::builder().no_proxy().build().unwrap()
+}
+
+/// A website with a feed whose number of posts can be changed.
+struct Site {
+    url: String,
+    posts: Arc<Mutex<usize>>,
+    not_modified: Arc<AtomicUsize>,
+}
+
+impl Site {
+    async fn start(posts: usize) -> Self {
+        let posts = Arc::new(Mutex::new(posts));
+        let not_modified = Arc::new(AtomicUsize::new(0));
+        let (count, hits) = (posts.clone(), not_modified.clone());
+        let feed = move |headers: HeaderMap| async move {
+            let count = *count.lock().unwrap();
+            let etag = format!("\"{count}\"");
+            if headers
+                .get("if-none-match")
+                .is_some_and(|h| h == etag.as_str())
+            {
+                hits.fetch_add(1, Ordering::SeqCst);
+                return StatusCode::NOT_MODIFIED.into_response();
+            }
+            let items: String = (0..count)
+                .map(|n| {
+                    format!(
+                        "<item><title>Post {n}</title><guid>{n}</guid><link>/p/{n}</link>\
+                         <description>Body {n} 100%</description>\
+                         <pubDate>Mon, 01 Jan 2024 00:{:02}:{:02} GMT</pubDate></item>",
+                        n / 60,
+                        n % 60
+                    )
+                })
+                .collect();
+            let xml = format!(
+                "<rss version=\"2.0\"><channel><title>Blog</title><link>/</link>\
+                 <description/>{items}</channel></rss>"
+            );
+            ([("etag", etag)], xml).into_response()
+        };
+        let home =
+            r#"<html><head><link rel="alternate" type="application/rss+xml" href="/my-feed">"#;
+        let router = Router::new()
+            .route("/", get(move || async move { Html(home) }))
+            .route("/my-feed", get(feed));
+        Self {
+            url: serve(router).await,
+            posts,
+            not_modified,
+        }
+    }
+}
+
+struct Reader {
+    url: String,
+    client: Client,
+}
+
+impl Reader {
+    async fn start() -> Self {
+        Self::with_db(Db::in_memory().unwrap()).await
+    }
+
+    async fn with_db(db: Db) -> Self {
+        let app = App::new(db, client(), vec!["reader.lan".into()]);
+        Self {
+            url: serve(router(app)).await,
+            client: client(),
+        }
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .request(method, format!("{}/api/{path}", self.url))
+            .header("x-rustread", "1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    async fn ok(&self, method: Method, path: &str, body: Value) -> Value {
+        let (status, value) = self.call(method, path, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {value}");
+        value
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        self.ok(Method::GET, path, Value::Null).await
+    }
+
+    async fn unread(&self) -> i64 {
+        self.get("feeds").await["feeds"][0]["unread"]
+            .as_i64()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn subscribe_read_star_and_refresh() {
+    let site = Site::start(3).await;
+    let reader = Reader::start().await;
+
+    // The address of the website is enough.
+    let body = json!({ "url": site.url, "folder": "News" });
+    let feed = reader.ok(Method::POST, "feeds", body.clone()).await;
+    assert_eq!(feed["added"], true);
+    assert_eq!(reader.ok(Method::POST, "feeds", body).await["added"], false);
+    let feeds = reader.get("feeds").await;
+    assert_eq!(feeds["feeds"].as_array().unwrap().len(), 1);
+    assert_eq!(feeds["feeds"][0]["title"], "Blog");
+    assert_eq!(feeds["feeds"][0]["folder"], "News");
+    assert_eq!(feeds["feeds"][0]["unread"], 3);
+
+    let page = reader.get("items?folder=News&unread=true").await;
+    assert_eq!(page["items"][0]["title"], "Post 2");
+    assert_eq!(page["items"][0]["url"], format!("{}/p/2", site.url));
+    let id = page["items"][0]["id"].as_i64().unwrap();
+    let edit = json!({ "read": true, "starred": true });
+    reader.ok(Method::PATCH, &format!("items/{id}"), edit).await;
+    assert_eq!(reader.unread().await, 2);
+    let starred = reader.get("items?starred=true").await;
+    assert_eq!(starred["items"][0]["id"], id);
+
+    // Unchanged feeds are not downloaded again...
+    let result = reader.ok(Method::POST, "refresh", Value::Null).await;
+    assert_eq!(result, json!({ "new_items": 0, "failed_feeds": 0 }));
+    assert_eq!(site.not_modified.load(Ordering::SeqCst), 1);
+    // ...and new posts arrive without resetting what was read.
+    *site.posts.lock().unwrap() = 4;
+    let result = reader.ok(Method::POST, "refresh", Value::Null).await;
+    assert_eq!(result["new_items"], 1);
+    assert_eq!(reader.unread().await, 3);
+}
+
+#[tokio::test]
+async fn mark_all_read_spares_items_not_shown_yet() {
+    let site = Site::start(2).await;
+    let reader = Reader::start().await;
+    reader
+        .ok(Method::POST, "feeds", json!({ "url": site.url }))
+        .await;
+    let shown = reader.get("items").await["newest_id"].clone();
+    *site.posts.lock().unwrap() = 3;
+    reader.ok(Method::POST, "refresh", Value::Null).await;
+
+    let body = json!({ "filter": { "unread": true }, "up_to": shown });
+    let result = reader.ok(Method::POST, "mark-read", body).await;
+    assert_eq!(result["marked"], 2);
+    assert_eq!(reader.unread().await, 1);
+}
+
+#[tokio::test]
+async fn pages_do_not_skip_items_read_meanwhile() {
+    let site = Site::start(120).await;
+    let reader = Reader::start().await;
+    reader
+        .ok(Method::POST, "feeds", json!({ "url": site.url }))
+        .await;
+    let mut seen = Vec::new();
+    let mut path = "items?unread=true".to_owned();
+    loop {
+        let page = reader.get(&path).await;
+        for item in page["items"].as_array().unwrap() {
+            seen.push(item["title"].as_str().unwrap().to_owned());
+            let id = &item["id"];
+            reader
+                .ok(
+                    Method::PATCH,
+                    &format!("items/{id}"),
+                    json!({ "read": true }),
+                )
+                .await;
+            path = format!(
+                "items?unread=true&before_published={}&before_id={id}",
+                item["published"]
+            );
+        }
+        if page["more"] == false {
+            break;
+        }
+    }
+    let expected: Vec<_> = (0..120).rev().map(|n| format!("Post {n}")).collect();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn search_treats_wildcards_literally() {
+    let site = Site::start(12).await;
+    let reader = Reader::start().await;
+    reader
+        .ok(Method::POST, "feeds", json!({ "url": site.url }))
+        .await;
+    let count = async |q: &str| {
+        reader.get(&format!("items?q={q}")).await["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count("post%2011").await, 1);
+    assert_eq!(count("100%25").await, 12);
+    assert_eq!(count("b%25y").await, 0);
+    assert_eq!(count("p_st").await, 0);
+}
+
+#[tokio::test]
+async fn failures_are_reported_and_edits_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let site = Site::start(1).await;
+    {
+        let reader = Reader::with_db(Db::open(&path).unwrap()).await;
+        let (status, error) = reader
+            .call(
+                Method::POST,
+                "feeds",
+                json!({ "url": format!("{}/nope", site.url) }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(error["error"].as_str().unwrap().contains("404"));
+
+        let opml = format!(
+            "<opml><body><outline text='Old'><outline text='Gone' xmlUrl='{}/nope'/>\
+             </outline></body></opml>",
+            site.url
+        );
+        let response = reader
+            .client
+            .post(format!("{}/api/opml", reader.url))
+            .header("x-rustread", "1")
+            .body(opml)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.json::<Value>().await.unwrap()["added"], 1);
+        let result = reader.ok(Method::POST, "refresh", Value::Null).await;
+        assert_eq!(result["failed_feeds"], 1);
+        let feed = reader.get("feeds").await["feeds"][0].clone();
+        assert!(feed["last_error"].as_str().unwrap().contains("404"));
+        let edit = json!({ "title": "Renamed", "folder": "" });
+        reader
+            .ok(Method::PATCH, &format!("feeds/{}", feed["id"]), edit)
+            .await;
+    }
+    let feed = Db::open(&path).unwrap().feeds().unwrap().remove(0);
+    assert_eq!((feed.title.as_str(), feed.folder), ("Renamed", None));
+}
+
+#[tokio::test]
+async fn unsubscribing_removes_items() {
+    let site = Site::start(2).await;
+    let reader = Reader::start().await;
+    let feed = reader
+        .ok(Method::POST, "feeds", json!({ "url": site.url }))
+        .await;
+    let path = format!("feeds/{}", feed["id"]);
+    reader.ok(Method::DELETE, &path, Value::Null).await;
+    assert_eq!(reader.get("items").await["items"], json!([]));
+    let (status, _) = reader.call(Method::DELETE, &path, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn other_websites_are_kept_out() {
+    let reader = Reader::start().await;
+    let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status();
+    let feeds = format!("{}/api/feeds", reader.url);
+    let refresh = format!("{}/api/refresh", reader.url);
+    // Cross-site form posts cannot carry the header.
+    assert_eq!(status(reader.client.post(&refresh)).await, 403);
+    // A rebound DNS name reaches us with the attacker's host name.
+    for (host, expected) in [
+        ("evil.example", 403),
+        ("localhost:7878", 200),
+        ("[::1]:7878", 200),
+        ("reader.lan", 200),
+    ] {
+        let request = reader.client.get(&feeds).header("host", host);
+        assert_eq!(status(request).await, expected, "{host}");
+    }
+}
