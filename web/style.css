@@ -106,20 +106,28 @@ article h3 a:hover { text-decoration: underline; }
 
 body.people { flex-direction: column; align-items: center; justify-content: safe center; padding: 24px; overflow: auto; }
 .people h1 { display: flex; align-items: center; gap: 12px; font-size: 26px; }
-.people p { color: var(--muted); font-size: 18px; margin: 14px 0 30px; }
+.people > p { color: var(--muted); font-size: 18px; margin: 14px 0 30px; max-width: 460px; text-align: center; }
 .people nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
-.people a {
+.people nav a {
   display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px 20px;
   border-radius: 14px; color: var(--text); text-decoration: none; font-size: 17px;
 }
-.people a:hover { background: var(--hover); }
-.people a span {
+.people nav a:hover { background: var(--hover); }
+.people nav a span {
   display: grid; place-items: center; width: 104px; height: 104px; border-radius: 50%;
   background: #b7410e; color: #fff; font-size: 46px; text-transform: uppercase;
 }
-.people a:nth-child(4n+2) span { background: #2f6f8f; }
-.people a:nth-child(4n+3) span { background: #4d7a3a; }
-.people a:nth-child(4n) span { background: #7a4d8f; }
+.people nav a:nth-child(4n+2) span { background: #2f6f8f; }
+.people nav a:nth-child(4n+3) span { background: #4d7a3a; }
+.people nav a:nth-child(4n) span { background: #7a4d8f; }
+.removing nav a { outline: 2px dashed var(--danger); outline-offset: -4px; }
+.people > form { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 340px; }
+.people > form :is(input, button) { font-size: 17px; padding: 9px 14px; }
+.people > form input { flex: 1; min-width: 0; }
+.people > form .error { flex-basis: 100%; text-align: center; }
+.manage { display: flex; gap: 18px; margin-top: 30px; }
+.manage :is(button, a) { border: 0; background: none; padding: 6px; color: var(--muted); text-decoration: none; }
+.manage :is(button, a):hover { color: var(--text); text-decoration: underline; }
 
 body.people .app-server { margin-top: 30px; font-size: 14px; color: var(--muted); }
 

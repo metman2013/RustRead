@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reqwest::Url;
-use rustread::{db, feed, server, users};
+use rustread::users::People;
+use rustread::{db, feed, server};
 use serde::{Deserialize, Serialize};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -139,7 +140,10 @@ async fn start_server(app: &AppHandle) -> Result<Url> {
         Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
     };
     let url = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
-    let people = users::open(&path, &[])?;
+    let people = People::open(&path, &[])?;
+    if people.all().is_empty() {
+        people.start_alone()?; // on a personal device, do not ask who is reading
+    }
     let reader = server::App::new(feed::client()?, people, vec![], None);
     tauri::async_runtime::spawn(reader.clone().keep_refreshing(REFRESH_PERIOD));
     tauri::async_runtime::spawn(server::serve(listener, reader));

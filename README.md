@@ -25,14 +25,24 @@ RUSTREAD_PASSWORD=pick-a-long-one
 
 Then run `docker compose up -d` and open `http://<your server>:7878`.
 
-- **`RUSTREAD_USERS`**: the start page asks who is reading, and everyone has
-  their own feeds at `/Sam/`, `/Alex/` and so on. Anyone can open anyone's page.
-  The first person takes over the feeds from before there were names. Renaming
-  someone starts them afresh; removing them keeps their feeds on disk.
+- **`RUSTREAD_USERS`**: people to have from the start; more can be added in the
+  browser at any time. Taking someone out here does not remove them; it only
+  allows removing them in the browser.
 - **`RUSTREAD_HOSTS`**: the name you reach it by, if not an IP address.
 - **`RUSTREAD_PASSWORD`**: one password for everybody. **Without it, anyone who
   can reach the server can read and change everything**, so keep it to a network
   you trust.
+
+### Who is reading
+
+The first visit asks for your name, or lets you read alone without one. After
+that the start page asks who is reading, and is also where people are added and
+removed. Everyone has their own feeds at `/Sam/`, `/Alex/` and so on, but
+**anyone can open anyone's page and add or remove people**. Someone removed gets
+their feeds back when added again by the same name. If you started alone, **Share**
+at the top of the sidebar gives you a name and keeps your feeds.
+
+### Updating
 
 Everything is kept in the `rustread-data` volume, so updating is safe:
 `docker compose pull && docker compose up -d`.
@@ -40,7 +50,7 @@ Everything is kept in the `rustread-data` volume, so updating is safe:
 ### Portainer
 
 Under **Stacks > Add stack**, name the stack `rustread`, choose **Web editor**,
-paste this with your own names, and deploy:
+paste this with your own host name if you have one, and deploy:
 
 ```yaml
 services:
@@ -49,7 +59,6 @@ services:
     ports:
       - "7878:7878"
     environment:
-      RUSTREAD_USERS: Sam,Alex
       RUSTREAD_HOSTS: rss.example.com
     volumes:
       - rustread-data:/data
@@ -94,7 +103,7 @@ or `cargo install --path .` and then `rustread`. It opens
 | `--no-open` | Do not open the browser |
 | `--host <IP>` | Address to listen on (default 127.0.0.1) |
 | `--password <PASSWORD>` | Ask for a password; better set as `RUSTREAD_PASSWORD` |
-| `--users <NAMES>` | Who is reading, as `Name,Name` |
+| `--users <NAMES>` | People to have from the start, as `Name,Name` |
 | `--allow-host <NAME>` | Without a password, also answer to this host name |
 
 ## Desktop and Android app

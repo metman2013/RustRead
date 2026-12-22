@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use rustread::{db, feed, server, users};
+use rustread::users::{self, People};
+use rustread::{db, feed, server};
 use tokio::net::TcpListener;
 
 /// A clean, simple feed reader that runs on your own computer.
@@ -19,8 +20,8 @@ struct Args {
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
     host: IpAddr,
 
-    /// Names of the people sharing this reader, as "Name,Name". Each gets their
-    /// own page and feeds
+    /// Names of people to add at the start, as "Name,Name". Each gets their own
+    /// page and feeds. More can be added in the reader
     #[arg(
         long,
         env = "RUSTREAD_USERS",
@@ -128,7 +129,7 @@ async fn main() -> Result<()> {
     );
 
     let path = args.db.map_or_else(db::default_path, Ok)?;
-    let people = users::open(&path, &names)?;
+    let people = People::open(&path, &names)?;
     let hosts = args.allow_host.iter().map(|h| h.trim().to_owned());
     let hosts = hosts.filter(|h| !h.is_empty()).collect();
     let open_to_all = password.is_none() && !args.host.is_loopback();

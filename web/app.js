@@ -75,7 +75,9 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 async function loadFeeds() {
   const data = await api('GET', 'feeds');
   feeds = data.feeds;
-  $('user').textContent = data.user;
+  $('user').textContent = data.user || 'Share';
+  $('user').href = data.user ? '/' : '/people';
+  $('user').title = data.user ? 'Switch person' : 'Add people';
   if (view.feed && !feeds.some(f => f.id === view.feed)) view = {};
   if (view.folder && !feeds.some(f => f.folder === view.folder)) view = {};
   renderNav();

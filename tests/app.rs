@@ -10,7 +10,7 @@ use axum::routing::get;
 use reqwest::{Client, Method};
 use rustread::db::Db;
 use rustread::server::{App, router};
-use rustread::users::User;
+use rustread::users::{People, User};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -385,4 +385,67 @@ async fn people_have_separate_pages() {
     call(Method::PATCH, "/alex/api/items/1", edit).await;
     assert_eq!(feeds("Alex").await["feeds"][0]["unread"], 1);
     assert_eq!(feeds("sam").await["feeds"][0]["unread"], 2);
+}
+
+#[tokio::test]
+async fn a_new_installation_asks_who_reads() {
+    let site = Site::start(2).await;
+    let dir = tempfile::tempdir().unwrap();
+    let start = async || {
+        let people = People::open(&dir.path().join("rustread.db"), &[]).unwrap();
+        serve(router(App::new(client(), people, vec![], None))).await
+    };
+    let call = async |url: String, method: Method, body: Value| {
+        let request = client().request(method, url).header("x-rustread", "1");
+        request.json(&body).send().await.unwrap()
+    };
+    let page = async |url: String| {
+        let response = client().get(url).send().await.unwrap();
+        (
+            response.url().path().to_owned(),
+            response.text().await.unwrap(),
+        )
+    };
+
+    // Asked for a name, choose to read alone.
+    let url = start().await;
+    assert!(page(format!("{url}/")).await.1.contains("It’s just me"));
+    let feeds = format!("{url}/api/feeds");
+    assert_eq!(client().get(&feeds).send().await.unwrap().status(), 404);
+    let people = format!("{url}/api/people");
+    // Other websites cannot do any of this.
+    let forged = client().post(&people).json(&json!({ "name": "Eve" }));
+    assert_eq!(forged.send().await.unwrap().status(), 403);
+    let alone = call(people.clone(), Method::POST, json!({ "name": null })).await;
+    assert_eq!(alone.status(), 200);
+    assert!(page(format!("{url}/")).await.1.contains("id=\"sidebar\""));
+    let added = call(feeds.clone(), Method::POST, json!({ "url": site.url })).await;
+    assert_eq!(added.status(), 200);
+
+    // Later take a name, keeping the feeds, and add somebody.
+    assert!(
+        page(format!("{url}/people"))
+            .await
+            .1
+            .contains("keep all your feeds")
+    );
+    for name in ["Sam", "Alex"] {
+        let added = call(people.clone(), Method::POST, json!({ "name": name })).await;
+        assert_eq!(added.status(), 200, "{name}");
+    }
+    let again = call(people.clone(), Method::POST, json!({ "name": "sam" })).await;
+    assert_eq!(again.status(), 422);
+    assert_eq!(client().get(&feeds).send().await.unwrap().status(), 404);
+    let (path, picker) = page(format!("{url}/people")).await;
+    assert!(path == "/" && picker.contains("/Sam/") && picker.contains("/Alex/"));
+
+    // All of that survives a restart.
+    let url = start().await;
+    let unread = client().get(format!("{url}/Sam/api/feeds"));
+    let unread: Value = unread.send().await.unwrap().json().await.unwrap();
+    assert_eq!(unread["feeds"][0]["unread"], 2);
+    let sam = format!("{url}/api/people/Sam");
+    assert_eq!(call(sam, Method::DELETE, Value::Null).await.status(), 200);
+    let gone = client().get(format!("{url}/Sam/")).send().await.unwrap();
+    assert_eq!(gone.status(), 404);
 }

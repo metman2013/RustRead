@@ -4,7 +4,8 @@ services:
     ports:
       - "7878:7878"
     environment:
-      # Who is reading: Name,Name. Each gets their own page and feeds.
+      # Optional: who is reading, as Name,Name. People can also be added in the
+      # browser.
       RUSTREAD_USERS: ${RUSTREAD_USERS:-}
       # Your own host name, if you use one: rss.example.com
       RUSTREAD_HOSTS: ${RUSTREAD_HOSTS:-}
