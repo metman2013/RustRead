@@ -4,3 +4,4 @@ pub mod db;
 pub mod feed;
 pub mod opml;
 pub mod server;
+pub mod users;

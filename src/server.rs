@@ -8,14 +8,15 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD as STANDARD;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::db::{Db, Filter};
+use crate::db::Filter;
+use crate::users::User;
 use crate::{feed, opml};
 
 const PAGE_SIZE: u32 = 50;
@@ -25,49 +26,60 @@ const MAX_OPML_BYTES: usize = 10 * 1024 * 1024;
 /// CORS preflight, which this server never grants.
 const CLIENT_HEADER: &str = "x-rustread";
 
-/// With a single password there is nothing to choose, but browsers ask for a name.
-const USER_NAME: &str = "rustread";
-
 /// Feed content is sanitized before storage; this is the second line of defence.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     connect-src 'self'; manifest-src 'self'; img-src 'self' http: https: data:; \
     media-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub struct App {
-    pub db: Db,
     pub client: Client,
+    pub users: Vec<Arc<User>>,
     /// Extra host names (besides IP addresses and localhost) to answer to.
     pub allowed_hosts: Vec<String>,
-    /// The `Authorization` header to insist on, if there is a password.
-    authorization: Option<String>,
-    refreshing: tokio::sync::Mutex<()>,
 }
 
 impl App {
-    pub fn new(
-        db: Db,
-        client: Client,
-        allowed_hosts: Vec<String>,
-        password: Option<&str>,
-    ) -> Arc<Self> {
-        let credentials = password.map(|p| STANDARD.encode(format!("{USER_NAME}:{p}")));
+    /// `users` is either one user without a password or any number with one.
+    pub fn new(client: Client, users: Vec<User>, allowed_hosts: Vec<String>) -> Arc<Self> {
+        assert!(!users.is_empty());
+        assert!(users.len() == 1 || users.iter().all(|u| u.password.is_some()));
         Arc::new(Self {
-            db,
             client,
+            users: users.into_iter().map(Arc::new).collect(),
             allowed_hosts,
-            authorization: credentials.map(|c| format!("Basic {c}")),
-            refreshing: Default::default(),
         })
     }
 
-    /// Refreshes all feeds, one run at a time.
-    pub async fn refresh(&self) -> anyhow::Result<feed::RefreshSummary> {
-        let _guard = self.refreshing.lock().await;
-        feed::refresh_all(&self.db, &self.client).await
+    /// Refreshes all of a user's feeds, one run at a time.
+    pub async fn refresh(&self, user: &User) -> anyhow::Result<feed::RefreshSummary> {
+        let _guard = user.refreshing.lock().await;
+        feed::refresh_all(&user.db, &self.client).await
+    }
+
+    /// Finds who a request is from. Without a password it is always the owner.
+    fn user(&self, headers: &HeaderMap) -> Option<&Arc<User>> {
+        if self.users[0].password.is_none() {
+            return self.users.first();
+        }
+        let header = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+        let (scheme, credentials) = header.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("basic") {
+            return None;
+        }
+        let credentials = STANDARD.decode(credentials.trim()).ok()?;
+        let colon = credentials.iter().position(|b| *b == b':')?;
+        let name = std::str::from_utf8(&credentials[..colon]).ok()?;
+        self.users.iter().find(|u| {
+            let password = u.password.as_deref().unwrap_or_default();
+            u.name.eq_ignore_ascii_case(name.trim())
+                && same(&credentials[colon + 1..], password.as_bytes())
+        })
     }
 }
 
 type Shared = State<Arc<App>>;
+/// The logged-in user, put there by `guard`.
+type Me = Extension<Arc<User>>;
 type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
 pub struct ApiError(StatusCode, String);
@@ -153,26 +165,27 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// Checks the password if there is one, and makes sure other websites open in the
 /// same browser cannot reach the API by DNS rebinding or cross-site requests.
-async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
-    if let Some(expected) = &app.authorization {
-        // The ping reveals nothing and lets monitoring work without the password.
-        let given = request.headers().get(header::AUTHORIZATION);
-        let given = given.map_or(&[][..], |h| h.as_bytes());
-        if request.uri().path() != "/api/ping" && !same(given, expected.as_bytes()) {
+async fn guard(State(app): Shared, mut request: Request, next: Next) -> Response {
+    // The ping reveals nothing and lets monitoring work without a password.
+    if request.uri().path() != "/api/ping" {
+        let Some(user) = app.user(request.headers()) else {
             let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"RustRead\"")];
             let error = ApiError(
                 StatusCode::UNAUTHORIZED,
                 "wrong user name or password".into(),
             );
             return (challenge, error).into_response();
-        }
-    } else if !host_allowed(request.headers(), &app.allowed_hosts) {
+        };
         // Not needed with a password: browsers never send it to a rebound name.
-        return ApiError(
-            StatusCode::FORBIDDEN,
-            "unknown host name; set a password or use --allow-host".into(),
-        )
-        .into_response();
+        if user.password.is_none() && !host_allowed(request.headers(), &app.allowed_hosts) {
+            return ApiError(
+                StatusCode::FORBIDDEN,
+                "unknown host name; set a password or use --allow-host".into(),
+            )
+            .into_response();
+        }
+        let user = user.clone();
+        request.extensions_mut().insert(user);
     }
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
     if !safe && !request.headers().contains_key(CLIENT_HEADER) {
@@ -210,8 +223,11 @@ fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
         || allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
 }
 
-async fn list_feeds(State(app): Shared) -> ApiResult {
-    Ok(Json(json!({ "feeds": app.db.feeds()? })))
+async fn list_feeds(Extension(me): Me) -> ApiResult {
+    Ok(Json(json!({
+        "feeds": me.db.feeds()?,
+        "user": me.password.is_some().then_some(&me.name),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -220,8 +236,8 @@ struct NewFeed {
     folder: Option<String>,
 }
 
-async fn add_feed(State(app): Shared, Json(new): Json<NewFeed>) -> ApiResult {
-    let (id, added) = feed::subscribe(&app.db, &app.client, &new.url, new.folder.as_deref())
+async fn add_feed(State(app): Shared, Extension(me): Me, Json(new): Json<NewFeed>) -> ApiResult {
+    let (id, added) = feed::subscribe(&me.db, &app.client, &new.url, new.folder.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     Ok(Json(json!({ "id": id, "added": added })))
@@ -234,18 +250,18 @@ struct FeedEdit {
 }
 
 async fn edit_feed(
-    State(app): Shared,
+    Extension(me): Me,
     Path(id): Path<i64>,
     Json(edit): Json<FeedEdit>,
 ) -> ApiResult {
     found(
-        app.db
+        me.db
             .edit_feed(id, edit.title.as_deref(), edit.folder.as_deref())?,
     )
 }
 
-async fn delete_feed(State(app): Shared, Path(id): Path<i64>) -> ApiResult {
-    found(app.db.delete_feed(id)?)
+async fn delete_feed(Extension(me): Me, Path(id): Path<i64>) -> ApiResult {
+    found(me.db.delete_feed(id)?)
 }
 
 #[derive(Deserialize)]
@@ -255,14 +271,14 @@ struct PageQuery {
 }
 
 async fn list_items(
-    State(app): Shared,
+    Extension(me): Me,
     Query(filter): Query<Filter>,
     Query(page): Query<PageQuery>,
 ) -> ApiResult {
     // Read first: an item stored in between must not count as shown.
-    let newest_id = app.db.newest_item_id()?;
+    let newest_id = me.db.newest_item_id()?;
     let before = page.before_published.zip(page.before_id);
-    let mut items = app.db.items(&filter, before, PAGE_SIZE + 1)?;
+    let mut items = me.db.items(&filter, before, PAGE_SIZE + 1)?;
     let more = items.len() > PAGE_SIZE as usize;
     items.truncate(PAGE_SIZE as usize);
     Ok(Json(
@@ -270,8 +286,8 @@ async fn list_items(
     ))
 }
 
-async fn get_item(State(app): Shared, Path(id): Path<i64>) -> ApiResult {
-    match app.db.item_content(id)? {
+async fn get_item(Extension(me): Me, Path(id): Path<i64>) -> ApiResult {
+    match me.db.item_content(id)? {
         Some(content) => Ok(Json(json!({ "content": content }))),
         None => found(false),
     }
@@ -284,11 +300,11 @@ struct ItemEdit {
 }
 
 async fn edit_item(
-    State(app): Shared,
+    Extension(me): Me,
     Path(id): Path<i64>,
     Json(edit): Json<ItemEdit>,
 ) -> ApiResult {
-    found(app.db.set_item(id, edit.read, edit.starred)?)
+    found(me.db.set_item(id, edit.read, edit.starred)?)
 }
 
 #[derive(Deserialize)]
@@ -297,16 +313,16 @@ struct MarkRead {
     up_to: i64,
 }
 
-async fn mark_read(State(app): Shared, Json(request): Json<MarkRead>) -> ApiResult {
-    let marked = app.db.mark_read(&request.filter, request.up_to)?;
+async fn mark_read(Extension(me): Me, Json(request): Json<MarkRead>) -> ApiResult {
+    let marked = me.db.mark_read(&request.filter, request.up_to)?;
     Ok(Json(json!({ "marked": marked })))
 }
 
-async fn refresh(State(app): Shared) -> ApiResult {
-    Ok(Json(json!(app.refresh().await?)))
+async fn refresh(State(app): Shared, Extension(me): Me) -> ApiResult {
+    Ok(Json(json!(app.refresh(&me).await?)))
 }
 
-async fn export_opml(State(app): Shared) -> ApiResult<impl IntoResponse> {
+async fn export_opml(Extension(me): Me) -> ApiResult<impl IntoResponse> {
     let headers = [
         (header::CONTENT_TYPE, "text/x-opml; charset=utf-8"),
         (
@@ -314,16 +330,16 @@ async fn export_opml(State(app): Shared) -> ApiResult<impl IntoResponse> {
             "attachment; filename=\"rustread.opml\"",
         ),
     ];
-    Ok((headers, opml::export(&app.db.feeds()?)))
+    Ok((headers, opml::export(&me.db.feeds()?)))
 }
 
 /// Adds the subscriptions; the client then asks for a refresh to fill them.
-async fn import_opml(State(app): Shared, body: String) -> ApiResult {
+async fn import_opml(Extension(me): Me, body: String) -> ApiResult {
     let subscriptions = opml::parse(&body)
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     let mut added = 0;
     for s in &subscriptions {
-        let (_, new) = app.db.add_feed(&s.url, &s.title, s.folder.as_deref())?;
+        let (_, new) = me.db.add_feed(&s.url, &s.title, s.folder.as_deref())?;
         added += usize::from(new);
     }
     Ok(Json(

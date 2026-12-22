@@ -73,7 +73,9 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // ---- Sidebar --------------------------------------------------------------
 
 async function loadFeeds() {
-  feeds = (await api('GET', 'feeds')).feeds;
+  const data = await api('GET', 'feeds');
+  feeds = data.feeds;
+  $('user').textContent = data.user ?? '';
   if (view.feed && !feeds.some(f => f.id === view.feed)) view = {};
   if (view.folder && !feeds.some(f => f.folder === view.folder)) view = {};
   renderNav();
@@ -271,6 +273,9 @@ async function toggle(index) {
 
   const body = el('div', { className: 'content' });
   body.innerHTML = content; // sanitized by the server before it was stored
+  // Episode feeds hold a few preview panels; the comic itself is read on WEBTOON.
+  const comic = item.url?.startsWith('https://www.webtoons.com/');
+  body.classList.toggle('comic', Boolean(comic));
   const heading = item.url
     ? el('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, item.title)
     : item.title;
@@ -279,10 +284,13 @@ async function toggle(index) {
   })].filter(Boolean).join(' · ');
   const actions = el('div', { className: 'actions' },
     el('button', { className: 'mark', onclick: () => run(() => setItem(index, { read: !item.read })) }));
-  if (item.url) actions.append(el('button', { onclick: () => openOriginal(item) }, 'View original'));
+  if (item.url) actions.append(el('button', {
+    className: comic ? 'primary' : '', onclick: () => openOriginal(item),
+  }, comic ? 'Read episode' : 'View original'));
   const node = itemNode(index);
   node.append(el('article', {},
-    el('h3', {}, heading), el('p', { className: 'byline' }, byline), body, actions));
+    el('h3', {}, heading), el('p', { className: 'byline' }, byline),
+    ...(comic ? [actions, body] : [body, actions]))); // comic panels are very tall
   updateItem(node, item);
   $('items').scrollTop = node.offsetTop;
   if (!item.read) await setItem(index, { read: true });

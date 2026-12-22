@@ -12,7 +12,7 @@
 </head>
 <body>
   <aside id="sidebar">
-    <header><img src="/icon.svg" alt="" width="26" height="26"><h1>RustRead</h1></header>
+    <header><img src="/icon.svg" alt="" width="26" height="26"><h1>RustRead</h1><span class="spacer"></span><span id="user" title="Logged in as"></span></header>
     <button id="subscribe" class="primary">Subscribe</button>
     <nav id="nav" aria-label="Subscriptions"></nav>
     <footer>
@@ -47,7 +47,7 @@
   <dialog id="subscribe-dialog">
     <form method="dialog">
       <h3>Add a subscription</h3>
-      <label>Website or feed address
+      <label>Website, feed or WEBTOON series address
         <input name="url" required placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
       </label>
       <label>Folder (optional)<input name="folder" list="folders" autocomplete="off"></label>

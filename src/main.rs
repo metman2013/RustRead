@@ -2,9 +2,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use rustread::db::Db;
+use rustread::users::{self, User};
 use rustread::{feed, server};
 use tokio::net::TcpListener;
 
@@ -20,10 +21,24 @@ struct Args {
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
     host: IpAddr,
 
-    /// Ask for this password, with the user name "rustread". Better set through
+    /// User name to log in with
+    #[arg(long, env = "RUSTREAD_USER", default_value = "rustread")]
+    user: String,
+
+    /// Ask for this password. Better set through
     /// the environment, as other programs can see command lines
     #[arg(long, env = "RUSTREAD_PASSWORD", hide_env_values = true)]
     password: Option<String>,
+
+    /// More people, as "name:password,name:password". Each gets their own feeds
+    #[arg(
+        long,
+        env = "RUSTREAD_USERS",
+        hide_env_values = true,
+        default_value = ""
+    )]
+    #[arg(hide_default_value = true)]
+    users: String,
 
     /// Without a password, a host name to accept besides localhost and IP addresses (repeatable)
     #[arg(long, value_name = "NAME")]
@@ -89,6 +104,17 @@ async fn stop_signal() {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // An empty variable means "not set", not "the empty password".
+    let password = args.password.filter(|p| !p.is_empty());
+    let name = users::check_name(args.user.trim())?;
+    let others = users::parse_logins(&args.users)?;
+    if !others.is_empty() && password.is_none() {
+        bail!("with several users, {name} needs a password too");
+    }
+    if others.iter().any(|login| login.name == name) {
+        bail!("the user {name} is listed twice");
+    }
+
     let address = SocketAddr::new(args.host, args.port);
     let browse_ip = match args.host {
         ip if !ip.is_unspecified() => ip,
@@ -118,9 +144,13 @@ async fn main() -> Result<()> {
 
     let path = args.db.map_or_else(default_db, Ok)?;
     let db = Db::open(&path).with_context(|| format!("could not open {}", path.display()))?;
-    // An empty variable means "not set", not "the empty password".
-    let password = args.password.as_deref().filter(|p| !p.is_empty());
-    let app = server::App::new(db, feed::client()?, args.allow_host, password);
+    let mut people = vec![User::new(&name, password.clone(), db)];
+    for login in others {
+        let path = users::db_path(&path, &login.name);
+        let db = Db::open(&path).with_context(|| format!("could not open {}", path.display()))?;
+        people.push(User::new(&login.name, Some(login.password), db));
+    }
+    let app = server::App::new(feed::client()?, people, args.allow_host);
     let open_to_all = password.is_none() && !args.host.is_loopback();
 
     if args.refresh > 0 {
@@ -128,10 +158,12 @@ async fn main() -> Result<()> {
         let period = Duration::from_secs(args.refresh.saturating_mul(60));
         tokio::spawn(async move {
             loop {
-                match app.refresh().await {
-                    Ok(done) if done.new_items > 0 => println!("{} new items", done.new_items),
-                    Ok(_) => {}
-                    Err(error) => eprintln!("refresh failed: {error:#}"),
+                for user in &app.users {
+                    match app.refresh(user).await {
+                        Ok(done) if done.new_items > 0 => println!("{} new items", done.new_items),
+                        Ok(_) => {}
+                        Err(error) => eprintln!("refresh failed: {error:#}"),
+                    }
                 }
                 tokio::time::sleep(period).await;
             }

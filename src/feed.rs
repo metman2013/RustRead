@@ -290,7 +290,32 @@ fn normalize(input: &str) -> Result<String> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("only http and https addresses are supported");
     }
-    Ok(url.into())
+    Ok(webtoon_feed(&url).unwrap_or(url).into())
+}
+
+/// The feed of a WEBTOON series, given the address of the series or of any of
+/// its episodes, on the desktop or mobile site.
+fn webtoon_feed(url: &Url) -> Option<Url> {
+    if !matches!(
+        url.host_str()?,
+        "webtoons.com" | "www.webtoons.com" | "m.webtoons.com"
+    ) {
+        return None;
+    }
+    let (_, series) = url.query_pairs().find(|(key, _)| key == "title_no")?;
+    let id: u64 = series.parse().ok()?;
+    // /language/genre/series/list or /language/genre/series/episode/viewer
+    let mut path = url.path_segments()?;
+    let (language, genre, series) = (path.next()?, path.next()?, path.next()?);
+    path.next()?;
+    // The indie section goes by its former name in feed addresses.
+    let genre = if genre == "canvas" {
+        "challenge"
+    } else {
+        genre
+    };
+    let feed = format!("https://www.webtoons.com/{language}/{genre}/{series}/rss?title_no={id}");
+    Url::parse(&feed).ok()
 }
 
 /// Subscribes to a feed given its address or that of the website it belongs
@@ -461,6 +486,30 @@ mod tests {
         let urls = feed_candidates(html, &Url::parse("https://x.example/").unwrap());
         assert_eq!(urls[0].as_str(), "https://x.example/blog/atom");
         assert!(urls.iter().any(|u| u.path() == "/feed"));
+    }
+
+    #[test]
+    fn webtoon_links_lead_to_the_series_feed() {
+        let feed = "https://www.webtoons.com/en/fantasy/tower-of-god/rss?title_no=95";
+        for link in [
+            "https://www.webtoons.com/en/fantasy/tower-of-god/list?title_no=95&page=2",
+            "m.webtoons.com/en/fantasy/tower-of-god/list?title_no=95",
+            "https://www.webtoons.com/en/fantasy/tower-of-god/s3-ep-1/viewer?title_no=95&episode_no=9",
+            feed,
+        ] {
+            assert_eq!(normalize(link).unwrap(), feed);
+        }
+        assert_eq!(
+            normalize("https://www.webtoons.com/en/canvas/boy-girlfriend/list?title_no=656579")
+                .unwrap(),
+            "https://www.webtoons.com/en/challenge/boy-girlfriend/rss?title_no=656579"
+        );
+        for other in [
+            "https://www.webtoons.com/en/genres",
+            "https://webtoons.com.evil.example/en/a/b/list?title_no=95",
+        ] {
+            assert_eq!(normalize(other).unwrap(), other);
+        }
     }
 
     #[test]
