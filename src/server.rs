@@ -10,8 +10,8 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, patch, post};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD as STANDARD;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::db::Filter;
-use crate::users::User;
+use crate::users::{People, User};
 use crate::{feed, opml};
 
 const PAGE_SIZE: u32 = 50;
@@ -38,7 +38,7 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; st
 
 pub struct App {
     pub client: Client,
-    pub users: Vec<Arc<User>>,
+    pub people: People,
     /// Extra host names (besides IP addresses and localhost) to answer to.
     pub allowed_hosts: Vec<String>,
     /// Shared by everyone; any user name goes with it.
@@ -48,14 +48,13 @@ pub struct App {
 impl App {
     pub fn new(
         client: Client,
-        users: Vec<User>,
+        people: impl Into<People>,
         allowed_hosts: Vec<String>,
         password: Option<String>,
     ) -> Arc<Self> {
-        assert!(!users.is_empty());
         Arc::new(Self {
             client,
-            users: users.into_iter().map(Arc::new).collect(),
+            people: people.into(),
             allowed_hosts,
             password,
         })
@@ -70,8 +69,8 @@ impl App {
     /// Refreshes everyone's feeds now and then every `period`, forever.
     pub async fn keep_refreshing(self: Arc<Self>, period: Duration) {
         loop {
-            for user in &self.users {
-                match self.refresh(user).await {
+            for user in self.people.all() {
+                match self.refresh(&user).await {
                     Ok(done) if done.new_items > 0 => println!("{} new items", done.new_items),
                     Ok(_) => {}
                     Err(error) => eprintln!("refresh failed: {error:#}"),
@@ -79,11 +78,6 @@ impl App {
             }
             tokio::time::sleep(period).await;
         }
-    }
-
-    /// Whether people have names, and so a page each.
-    fn has_people(&self) -> bool {
-        !self.users[0].name.is_empty()
     }
 }
 
@@ -121,9 +115,8 @@ impl FromRequestParts<Arc<App>> for Me {
         let params = RawPathParams::from_request_parts(parts, app).await?;
         let name = params.iter().find(|(key, _)| *key == "user");
         let name = name.map_or("", |(_, name)| name);
-        let mut users = app.users.iter();
-        match users.find(|u| u.name.eq_ignore_ascii_case(name)) {
-            Some(user) => Ok(Self(user.clone())),
+        match app.people.find(name) {
+            Some(user) => Ok(Self(user)),
             None => Err(ApiError(StatusCode::NOT_FOUND, "no such user".into())),
         }
     }
@@ -168,10 +161,48 @@ fn asset(kind: &'static str, body: &'static str) -> Response {
     (headers, body).into_response()
 }
 
-async fn reader_page() -> Response {
-    asset(
-        "text/html; charset=utf-8",
-        include_str!("../web/index.html"),
+/// Not to be kept, as the page at an address depends on who is there.
+fn page(html: impl IntoResponse) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (headers, html).into_response()
+}
+
+fn reader_page() -> Response {
+    page(include_str!("../web/index.html"))
+}
+
+/// Asks for the first name.
+fn name_page(intro: &str, instead: &str) -> Response {
+    let html = include_str!("../web/name.html");
+    page(html.replace("{intro}", intro).replace("{instead}", instead))
+}
+
+/// What is there depends on who reads here; see [`People`].
+async fn start_page(State(app): Shared) -> Response {
+    let users = app.people.all();
+    match users.first() {
+        None => name_page(
+            "Welcome! What’s your name? You can add more people afterwards, \
+             each with their own feeds.",
+            "<button type=\"button\" id=\"alone\">It’s just me</button>",
+        ),
+        Some(first) if first.name.is_empty() => reader_page(),
+        Some(_) => people_page(&users),
+    }
+}
+
+/// Where somebody reading without a name starts to share.
+async fn share_page(State(app): Shared) -> Response {
+    if app.people.find("").is_none() {
+        return Redirect::to("/").into_response();
+    }
+    name_page(
+        "To share RustRead, first give yourself a name. You keep all your feeds, \
+         and can then add other people.",
+        "<a href=\"/\">Back</a>",
     )
 }
 
@@ -183,9 +214,8 @@ async fn manifest() -> Response {
     )
 }
 
-async fn people_page(State(app): Shared) -> Html<String> {
-    let people: String = app
-        .users
+fn people_page(users: &[Arc<User>]) -> Response {
+    let people: String = users
         .iter()
         // Names are plain letters, digits, '-' and '_', so need no escaping.
         .map(|u| {
@@ -193,7 +223,7 @@ async fn people_page(State(app): Shared) -> Html<String> {
             format!("<a href=\"/{name}/\"><span aria-hidden=\"true\">{initial}</span>{name}</a>")
         })
         .collect();
-    Html(include_str!("../web/people.html").replace("{people}", &people))
+    page(include_str!("../web/people.html").replace("{people}", &people))
 }
 
 pub async fn serve(listener: TcpListener, app: Arc<App>) -> std::io::Result<()> {
@@ -241,24 +271,32 @@ pub fn router(app: Arc<App>) -> Router {
             "/icon.svg",
             get(async || asset("image/svg+xml", include_str!("../web/icon.svg"))),
         )
+        .route(
+            "/people.js",
+            get(async || {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/people.js"),
+                )
+            }),
+        )
         .route("/api/ping", get(async || "rustread"));
-    // The page only uses relative addresses, so it works in either place.
-    let pages = if app.has_people() {
-        Router::new()
-            .route("/", get(people_page))
-            .route(
-                "/{user}",
-                get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
-            )
-            .route("/{user}/", get(async |_: Me| reader_page().await))
-            .route("/{user}/manifest.json", get(manifest))
-            .nest("/{user}/api", api)
-    } else {
-        Router::new()
-            .route("/", get(reader_page))
-            .route("/manifest.json", get(manifest))
-            .nest("/api", api)
-    };
+    // The reader only uses relative addresses, so it works in either place. Who
+    // it belongs to is up to `Me`, as people come and go.
+    let pages = Router::new()
+        .route("/", get(start_page))
+        .route("/people", get(share_page))
+        .route("/api/people", post(add_person))
+        .route("/api/people/{name}", delete(remove_person))
+        .route("/manifest.json", get(manifest))
+        .nest("/api", api.clone())
+        .route(
+            "/{user}",
+            get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
+        )
+        .route("/{user}/", get(async |_: Me| reader_page()))
+        .route("/{user}/manifest.json", get(manifest))
+        .nest("/{user}/api", api);
     assets
         .merge(pages)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -319,6 +357,33 @@ fn host_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
     name.parse::<IpAddr>().is_ok()
         || name.eq_ignore_ascii_case("localhost")
         || allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
+}
+
+#[derive(Deserialize)]
+struct NewPerson {
+    /// `None` to read alone, without a name.
+    name: Option<String>,
+}
+
+async fn add_person(State(app): Shared, Json(new): Json<NewPerson>) -> ApiResult {
+    changed(match new.name {
+        Some(name) => app.people.add(&name),
+        None => app.people.start_alone(),
+    })
+}
+
+async fn remove_person(State(app): Shared, Path(name): Path<String>) -> ApiResult {
+    changed(app.people.remove(&name))
+}
+
+fn changed(result: anyhow::Result<()>) -> ApiResult {
+    match result {
+        Ok(()) => Ok(Json(json!({}))),
+        Err(error) => Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{error:#}"),
+        )),
+    }
 }
 
 async fn list_feeds(me: Me) -> ApiResult {

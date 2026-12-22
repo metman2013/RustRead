@@ -7,11 +7,40 @@
   <title>RustRead</title>
   <link rel="icon" href="/icon.svg">
   <link rel="stylesheet" href="/style.css">
+  <script src="/people.js" defer></script>
   <script src="/native.js" defer></script>
 </head>
 <body class="people">
   <h1><img src="/icon.svg" alt="" width="34" height="34"> RustRead</h1>
-  <p>Who’s reading?</p>
+  <p id="question">Who’s reading?</p>
   <nav aria-label="People">{people}</nav>
+  <div class="manage">
+    <button id="add">Add person</button>
+    <button id="remove">Remove person</button>
+  </div>
+
+  <dialog id="add-dialog">
+    <form id="name-form" method="dialog">
+      <h3>Add a person</h3>
+      <label>Name<input name="name" required maxlength="40" autocomplete="off" spellcheck="false"></label>
+      <p class="error" role="alert"></p>
+      <div class="buttons">
+        <button type="button" data-close>Cancel</button>
+        <button class="primary">Add</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="remove-dialog">
+    <form method="dialog">
+      <h3></h3>
+      <p>Their feeds are kept, and come back if you add the same name again.</p>
+      <p class="error" role="alert"></p>
+      <div class="buttons">
+        <button type="button" data-close>Cancel</button>
+        <button class="danger">Remove</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

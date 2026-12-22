@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>RustRead</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/people.js" defer></script>
+  <script src="/native.js" defer></script>
+</head>
+<body class="people">
+  <h1><img src="/icon.svg" alt="" width="34" height="34"> RustRead</h1>
+  <p>{intro}</p>
+  <form id="name-form">
+    <input name="name" required maxlength="40" autocomplete="off" spellcheck="false" autofocus placeholder="Your name" aria-label="Your name">
+    <button class="primary">Continue</button>
+    <p class="error" role="alert"></p>
+  </form>
+  <div class="manage">{instead}</div>
+</body>
+</html>

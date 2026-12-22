@@ -152,16 +152,38 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        Ok(Self(Mutex::new(Self::connect(path)?)))
+    }
+
+    /// Moves the file while others keep using it; they wait until it is done.
+    pub fn move_file(&self, from: &Path, to: &Path) -> Result<()> {
+        if to.exists() {
+            bail!("{} already exists", to.display());
+        }
+        let mut conn = self.conn();
+        // Closing merges the write-ahead log into the file. An open file could
+        // not be moved on Windows.
+        let open = std::mem::replace(&mut *conn, Connection::open_in_memory()?);
+        if let Err((open, error)) = open.close() {
+            *conn = open;
+            return Err(error.into());
+        }
+        let moved = std::fs::rename(from, to);
+        *conn = Self::connect(if moved.is_ok() { to } else { from })?;
+        moved.with_context(|| format!("could not rename {}", from.display()))
+    }
+
+    fn connect(path: &Path) -> Result<Connection> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::init(conn)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Ok(Self(Mutex::new(Self::init(Connection::open_in_memory()?)?)))
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Connection> {
         conn.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
@@ -174,7 +196,7 @@ impl Db {
             }
             v => bail!("the database was created by a newer version of RustRead (schema {v})"),
         }
-        Ok(Self(Mutex::new(conn)))
+        Ok(conn)
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
