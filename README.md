@@ -91,7 +91,7 @@ address of your server, such as `rss.example.com` or `rss.example.com/Sam`, and
 from then on opens it directly. It can also run its own reader on the device,
 separate from the server. **Server** in the sidebar switches between the two.
 
-Every push builds it for Linux, macOS, Windows and Android; the results are
+Every change to `main` or a pull request builds it for Linux, macOS, Windows and Android; the results are
 under **Artifacts** of the *App* workflow run. They are not signed for the app
 stores. To have your server filled in, set the repository variable
 `RUSTREAD_DEFAULT_SERVER` in the GitHub Actions settings. It ends up readable in
