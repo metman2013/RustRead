@@ -13,10 +13,15 @@ function choose(error = '') {
 async function open(command, args) {
   $('status').hidden = false;
   $('choices').hidden = true;
+  $('server').removeAttribute('aria-invalid');
   try {
     await invoke(command, args);
   } catch (error) {
     choose(`Sorry, ${error}.`);
+    if (command === 'connect') {
+      $('server').setAttribute('aria-invalid', 'true');
+      $('server').focus();
+    } else $('here').focus();
   }
 }
 

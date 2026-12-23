@@ -12,8 +12,9 @@
   <script src="/native.js" defer></script>
 </head>
 <body>
+  <a id="skip" href="#items">Skip to items</a>
   <aside id="sidebar">
-    <header><img src="/icon.svg" alt="" width="26" height="26"><h1>RustRead</h1><span class="spacer"></span><a id="user" href="/" title="Switch person"></a></header>
+    <header><img src="/icon.svg" alt="" width="26" height="26"><strong>RustRead</strong><span class="spacer"></span><a id="user" href="/"></a><button id="close-menu" aria-label="Close subscriptions">✕</button></header>
     <button id="subscribe" class="primary">Subscribe</button>
     <nav id="nav" aria-label="Subscriptions"></nav>
     <footer>
@@ -27,8 +28,8 @@
 
   <main>
     <header id="toolbar">
-      <button id="menu" aria-label="Show subscriptions">☰</button>
-      <h2 id="heading"></h2>
+      <button id="menu" aria-label="Show subscriptions" aria-expanded="false" aria-controls="sidebar">☰</button>
+      <h1 id="heading" tabindex="-1"></h1>
       <button id="edit-feed" hidden>Edit</button>
       <span class="spacer"></span>
       <input type="search" id="search" placeholder="Search" aria-label="Search items">
@@ -43,16 +44,18 @@
     <div id="items" tabindex="-1"></div>
   </main>
 
-  <div id="toast" role="status" hidden></div>
+  <!-- Always present, as screen readers only announce changes inside. -->
+  <p id="status" class="unseen" role="status"></p>
+  <div id="toast"><span role="status"></span><button aria-label="Dismiss" hidden>✕</button></div>
 
-  <dialog id="subscribe-dialog">
+  <dialog id="subscribe-dialog" aria-labelledby="subscribe-title">
     <form method="dialog">
-      <h3>Add a subscription</h3>
+      <h2 id="subscribe-title">Add a subscription</h2>
       <label>Website, feed or WEBTOON series address
-        <input name="url" required placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input name="url" required aria-describedby="subscribe-error" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
       </label>
       <label>Folder (optional)<input name="folder" list="folders" autocomplete="off"></label>
-      <p class="error" role="alert"></p>
+      <p class="error" id="subscribe-error" role="alert"></p>
       <div class="buttons">
         <button type="button" data-close>Cancel</button>
         <button class="primary">Subscribe</button>
@@ -60,9 +63,9 @@
     </form>
   </dialog>
 
-  <dialog id="edit-dialog">
+  <dialog id="edit-dialog" aria-labelledby="edit-title">
     <form method="dialog">
-      <h3>Edit subscription</h3>
+      <h2 id="edit-title">Edit subscription</h2>
       <label>Name<input name="title" autocomplete="off"></label>
       <label>Folder<input name="folder" list="folders" autocomplete="off"></label>
       <p class="address"></p>
@@ -77,8 +80,9 @@
   </dialog>
   <datalist id="folders"></datalist>
 
-  <dialog id="help-dialog">
-    <h3>Keyboard shortcuts</h3>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <h2 id="help-title">Keyboard shortcuts</h2>
+    <label class="check"><input type="checkbox" id="shortcuts"> Use these shortcuts</label>
     <dl>
       <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Open next / previous item</dd>
       <dt><kbd>n</kbd> / <kbd>p</kbd></dt><dd>Select next / previous item</dd>

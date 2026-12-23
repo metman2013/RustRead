@@ -8,7 +8,9 @@ const $ = id => document.getElementById(id);
 async function change(form, method, path, body) {
   const error = form.querySelector('.error');
   const button = form.querySelector('.buttons button:last-child, .primary');
+  const input = form.elements.name;
   error.textContent = '';
+  input?.removeAttribute('aria-invalid');
   button.disabled = true;
   try {
     const response = await fetch('/api/people' + path, {
@@ -22,6 +24,10 @@ async function change(form, method, path, body) {
   } catch (problem) {
     error.textContent = problem instanceof TypeError ? 'RustRead is not running' : problem.message;
     button.disabled = false;
+    if (input) {
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+    } else button.focus();
   }
 }
 
@@ -51,13 +57,18 @@ if (remove) {
     $('question').textContent = removing ? 'Who should be removed?' : 'Who’s reading?';
     remove.textContent = removing ? 'Cancel' : 'Remove person';
     $('add').hidden = removing;
+    for (const person of people) {
+      if (removing) person.lastChild.before(Object.assign(document.createElement('span'),
+        { className: 'unseen', textContent: 'Remove ' }));
+      else person.querySelector('.unseen').remove();
+    }
   });
   for (const person of people) {
     person.addEventListener('click', event => {
       if (!removing) return;
       event.preventDefault();
       name = person.lastChild.textContent;
-      $('remove-dialog').querySelector('h3').textContent = `Remove ${name}?`;
+      $('remove-dialog').querySelector('h2').textContent = `Remove ${name}?`;
       $('remove-dialog').querySelector('.error').textContent = '';
       $('remove-dialog').showModal();
     });

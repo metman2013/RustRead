@@ -9,16 +9,17 @@
   <script src="setup.js" defer></script>
 </head>
 <body>
+  <main>
   <h1><img src="icon.svg" alt="" width="34" height="34"> RustRead</h1>
   <p id="status" role="status">Connecting…</p>
-  <main id="choices" hidden>
+  <div id="choices" hidden>
     <p id="error" role="alert"></p>
     <form id="connect">
       <h2>Connect to your server</h2>
       <p>Same feeds and read items on all your devices.</p>
       <label for="server">Address</label>
-      <input id="server" placeholder="rss.example.com" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required>
-      <p class="hint">Add your name, as in rss.example.com/Sam, to go straight to your page.</p>
+      <input id="server" placeholder="rss.example.com" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required aria-describedby="error hint">
+      <p class="hint" id="hint">Add your name, as in rss.example.com/Sam, to go straight to your page.</p>
       <button class="primary">Connect</button>
     </form>
     <section>
@@ -26,6 +27,7 @@
       <p>Runs its own reader right here, separate from the server. It updates while the app is open.</p>
       <button id="here">Run on this device</button>
     </section>
+  </div>
   </main>
 </body>
 </html>

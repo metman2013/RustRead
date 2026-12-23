@@ -11,13 +11,16 @@
   <script src="/native.js" defer></script>
 </head>
 <body class="people">
+  <main>
   <h1><img src="/icon.svg" alt="" width="34" height="34"> RustRead</h1>
   <p>{intro}</p>
   <form id="name-form">
-    <input name="name" required maxlength="40" autocomplete="off" spellcheck="false" autofocus placeholder="Your name" aria-label="Your name">
+    <label for="name">Your name</label>
+    <input name="name" required maxlength="40" autocomplete="nickname" spellcheck="false" autofocus id="name" aria-describedby="name-error">
     <button class="primary">Continue</button>
-    <p class="error" role="alert"></p>
+    <p class="error" id="name-error" role="alert"></p>
   </form>
   <div class="manage">{instead}</div>
+  </main>
 </body>
 </html>
