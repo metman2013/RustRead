@@ -120,6 +120,23 @@ GitHub Actions settings; it ends up readable in the app.
 
 Servers with a `RUSTREAD_PASSWORD` do not work in the app yet.
 
+## Accessibility
+
+RustRead aims to meet [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA, which
+includes WCAG 2.1 AA, the standard used for the ADA. Everything works with the
+keyboard alone, and with screen readers in mind: items are headings, so they can
+be skipped through.
+
+- **Shortcuts** in the sidebar lists the keys, and can turn them off if they get
+  in the way of speech input.
+- Text can be enlarged in the browser, and in the desktop app with `Ctrl` or
+  `Cmd` and `+`, `-` or `0`. On Android, pinch or use the system's font size.
+- Articles are shown as their authors wrote them, so pictures may lack a
+  description. RustRead then says so.
+
+Every change is checked automatically, but that cannot find everything. Please
+[report](https://github.com/metman2013/RustRead/issues) what gets in your way.
+
 ## Develop
 
 ```sh
@@ -135,6 +152,8 @@ cargo clippy --all-targets
 - `web/`: the interface, plain HTML, CSS and JavaScript compiled into the program
 - `app/`: the desktop and Android app, a separate [Tauri](https://tauri.app) project
 - `tests/app.rs`: end-to-end tests against a local website
+- `tests/accessibility/`: checks all pages in Chrome, after `cargo build`, with
+  `npm ci` and `npm test`
 
 ### Releasing
 

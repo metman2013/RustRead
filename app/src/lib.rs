@@ -25,6 +25,18 @@ const USER_AGENT: &str = concat!(
 /// Where that link leads. The name can never exist, so it cannot clash.
 const SETUP_HOST: &str = "rustread.invalid";
 
+/// Browsers can enlarge the text of any page, but a webview does not by itself.
+/// Pages of a server may not call the app, so this asks by opening an address.
+const ZOOM_KEYS: &str = r#"
+addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  const zoom = { '+': 'in', '=': 'in', '-': 'out', '0': 'reset' }[event.key];
+  if (!zoom) return;
+  event.preventDefault();
+  location.href = 'https://rustread.invalid/zoom/' + zoom;
+});
+"#;
+
 /// Preferred, so that the page keeps its settings between launches.
 const LOCAL_PORT: u16 = 7879;
 const REFRESH_PERIOD: Duration = Duration::from_secs(30 * 60);
@@ -42,6 +54,13 @@ struct Settings {
     mode: Option<Mode>,
     /// The hosted server, remembered while running on this device.
     server: String,
+    /// How much larger than normal to show everything.
+    #[serde(default = "normal_size")]
+    zoom: f64,
+}
+
+fn normal_size() -> f64 {
+    1.0
 }
 
 impl Default for Settings {
@@ -51,6 +70,7 @@ impl Default for Settings {
         Self {
             mode: None,
             server: server.to_owned(),
+            zoom: normal_size(),
         }
     }
 }
@@ -93,9 +113,11 @@ async fn settings(window: WebviewWindow, shell: State<'_, Shell>) -> CommandResu
 async fn connect(server: String, window: WebviewWindow, shell: State<'_, Shell>) -> CommandResult {
     let open = async {
         let url = connect::find_server(&feed::client()?, &server).await?;
+        let settings = shell.settings.lock().unwrap().clone();
         shell.save(Settings {
             mode: Some(Mode::Server),
             server: url.to_string(),
+            ..settings
         })?;
         show(&window, &shell, url)
     };
@@ -111,10 +133,10 @@ async fn run_here(app: AppHandle, window: WebviewWindow, shell: State<'_, Shell>
             Some(url) => url.clone(),
             None => device.insert(start_server(&app).await?).clone(),
         };
-        let server = shell.settings.lock().unwrap().server.clone();
+        let settings = shell.settings.lock().unwrap().clone();
         shell.save(Settings {
             mode: Some(Mode::Device),
-            server,
+            ..settings
         })?;
         show(&window, &shell, url)
     };
@@ -150,10 +172,32 @@ async fn start_server(app: &AppHandle) -> Result<Url> {
     Ok(url)
 }
 
+/// The next size after a [zoom key](ZOOM_KEYS).
+fn zoomed(zoom: f64, change: &str) -> f64 {
+    let step = match change {
+        "in" => 0.1,
+        "out" => -0.1,
+        _ => return normal_size(),
+    };
+    ((zoom + step) * 10.0).round().clamp(5.0, 30.0) / 10.0
+}
+
 /// Decides whether a link may load in the window.
 fn may_navigate(app: &AppHandle, url: &Url) -> bool {
     let shell = app.state::<Shell>();
     if url.host_str() == Some(SETUP_HOST) {
+        if let Some(change) = url.path().strip_prefix("/zoom/") {
+            let mut settings = shell.settings.lock().unwrap().clone();
+            settings.zoom = zoomed(settings.zoom, change);
+            let zoom = settings.zoom;
+            if let Err(error) = shell.save(settings) {
+                eprintln!("{error:#}");
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                tauri::async_runtime::spawn(async move { window.set_zoom(zoom) });
+            }
+            return false;
+        }
         let page = shell.setup_page.lock().unwrap().clone();
         if let (Some(mut page), Some(window)) = (page, app.get_webview_window("main")) {
             page.set_fragment(Some("choose"));
@@ -196,9 +240,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = folder.join("settings.json");
     let saved = std::fs::read(&settings_file).ok();
     let settings = saved.and_then(|json| serde_json::from_slice(&json).ok());
+    let settings: Settings = settings.unwrap_or_default();
+    #[cfg(desktop)]
+    let zoom = settings.zoom;
     app.manage(Shell {
         settings_file,
-        settings: Mutex::new(settings.unwrap_or_default()),
+        settings: Mutex::new(settings),
         setup_page: Mutex::default(),
         server: Mutex::default(),
         device: Default::default(),
@@ -213,8 +260,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             NewWindowResponse::Deny
         });
     #[cfg(desktop)]
-    let window = window.title("RustRead").inner_size(1100.0, 760.0);
-    window.build()?;
+    let window = window
+        .title("RustRead")
+        .inner_size(1100.0, 760.0)
+        .initialization_script(ZOOM_KEYS);
+    let window = window.build()?;
+    // Android enlarges text itself, following the system's setting.
+    #[cfg(desktop)]
+    window.set_zoom(zoom)?;
+    #[cfg(mobile)]
+    let _ = window;
     Ok(())
 }
 
@@ -226,4 +281,21 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![settings, connect, run_here])
         .run(tauri::generate_context!())
         .expect("could not start RustRead");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_can_be_enlarged() {
+        assert_eq!(zoomed(1.0, "in"), 1.1);
+        assert_eq!(zoomed(1.1, "out"), 1.0);
+        assert_eq!(zoomed(3.0, "in"), 3.0);
+        assert_eq!(zoomed(0.5, "out"), 0.5);
+        assert_eq!(zoomed(2.0, "reset"), 1.0);
+        // Settings from before there was a zoom.
+        let old: Settings = serde_json::from_str(r#"{"mode":"device","server":""}"#).unwrap();
+        assert_eq!(old.zoom, 1.0);
+    }
 }

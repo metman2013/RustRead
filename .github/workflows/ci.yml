@@ -30,6 +30,17 @@ jobs:
             target/release/rustread
             target/release/rustread.exe
 
+  accessibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --locked
+      - run: npm ci
+        working-directory: tests/accessibility
+      - run: npm test
+        working-directory: tests/accessibility
+
   docker:
     runs-on: ubuntu-latest
     env:

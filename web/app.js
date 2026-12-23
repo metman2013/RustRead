@@ -48,23 +48,31 @@ async function api(method, path, body) {
 }
 
 let toastTimer;
-function toast(message) {
-  $('toast').textContent = message;
-  $('toast').hidden = false;
+/** Shows a message for a while. A problem stays until dismissed. */
+function toast(message, problem = false) {
+  $('toast').querySelector('span').textContent = message;
+  $('toast').querySelector('button').hidden = !problem;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000);
+  if (message && !problem) toastTimer = setTimeout(() => toast(''), 8000);
 }
+$('toast').querySelector('button').onclick = () => {
+  toast('');
+  $('heading').focus();
+};
 
 /** Runs an action, disabling its button meanwhile and reporting any failure. */
 async function run(action, button) {
   if (button?.disabled) return;
+  const focused = button && document.activeElement === button;
   if (button) button.disabled = true;
   try {
     await action();
   } catch (error) {
-    toast(error.message);
+    toast(error.message, true);
   } finally {
     if (button) button.disabled = false;
+    // Disabling it lost the focus.
+    if (focused && document.activeElement === document.body) button.focus();
   }
 }
 
@@ -78,6 +86,7 @@ async function loadFeeds() {
   $('user').textContent = data.user || 'Share';
   $('user').href = data.user ? '/' : '/people';
   $('user').title = data.user ? 'Switch person' : 'Add people';
+  $('user').setAttribute('aria-label', data.user ? `${data.user}, switch person` : 'Share, add people');
   if (view.feed && !feeds.some(f => f.id === view.feed)) view = {};
   if (view.folder && !feeds.some(f => f.folder === view.folder)) view = {};
   renderNav();
@@ -90,31 +99,40 @@ function navButton(name, target, unread, extra = {}) {
   const current = JSON.stringify(target) === JSON.stringify(view);
   const button = el('button', { onclick: () => go(target), title: extra.title || name });
   button.className = [extra.className, unread ? 'unread' : ''].filter(Boolean).join(' ');
+  button.dataset.target = JSON.stringify(target);
   if (current) button.setAttribute('aria-current', 'page');
   button.append(el('span', { className: 'name' }, name));
-  if (extra.failed) button.append(el('span', { className: 'warning', 'aria-label': 'Update failed' }, '!'));
-  if (unread) button.append(el('span', { className: 'count' }, String(unread)));
+  if (extra.failed) button.append(el('span', { className: 'warning', role: 'img', 'aria-label': 'Update failed' }, '!'));
+  if (unread) button.append(el('span', { className: 'count' }, String(unread),
+    el('span', { className: 'unseen' }, ' unread')));
   return button;
 }
 
 function renderNav() {
   const total = list => list.reduce((sum, f) => sum + f.unread, 0);
-  const feedButton = (f, className) => navButton(f.title, { feed: f.id }, f.unread, {
-    className, failed: f.last_error,
+  const entry = (...parts) => el('li', {}, ...parts);
+  const list = (...entries) => el('ul', { role: 'list' }, ...entries);
+  const feedEntry = f => entry(navButton(f.title, { feed: f.id }, f.unread, {
+    failed: f.last_error,
     title: f.last_error ? `${f.title}\nUpdate failed: ${f.last_error}` : f.title,
-  });
+  }));
   const nodes = [
-    navButton('All items', {}, total(feeds)),
-    navButton('Starred', { starred: true }, 0),
+    entry(navButton('All items', {}, total(feeds))),
+    entry(navButton('Starred', { starred: true }, 0)),
   ];
   for (const name of folderNames()) {
     const inside = feeds.filter(f => f.folder === name);
-    nodes.push(navButton(name, { folder: name }, total(inside), { className: 'folder' }));
-    nodes.push(...inside.map(f => feedButton(f, 'child')));
+    nodes.push(entry(
+      navButton(name, { folder: name }, total(inside), { className: 'folder' }),
+      list(...inside.map(feedEntry))));
   }
-  const loose = feeds.filter(f => !f.folder).map(f => feedButton(f, ''));
+  const loose = feeds.filter(f => !f.folder).map(feedEntry);
   if (loose.length) loose[0].classList.add('folder');
-  $('nav').replaceChildren(...nodes, ...loose);
+  const focused = document.activeElement.closest('#nav button')?.dataset.target;
+  $('nav').replaceChildren(list(...nodes, ...loose));
+  if (focused) {
+    [...$('nav').querySelectorAll('button')].find(b => b.dataset.target === focused)?.focus();
+  }
   $('folders').replaceChildren(...folderNames().map(value => el('option', { value })));
 
   const feed = feeds.find(f => f.id === view.feed);
@@ -124,14 +142,17 @@ function renderNav() {
   $('feed-error').textContent = feed?.last_error ? `Last update failed: ${feed.last_error}` : '';
   $('show').hidden = Boolean(view.starred);
   const unread = total(feeds);
-  document.title = unread ? `(${unread}) RustRead` : 'RustRead';
+  document.title = `${unread ? `(${unread}) ` : ''}${$('heading').textContent} – RustRead`;
 }
 
 function go(target) {
   view = target;
   $('search').value = '';
-  document.body.classList.remove('menu');
   renderNav();
+  if (menuOpen()) {
+    setMenu(false);
+    $('heading').focus();
+  }
   return run(loadItems);
 }
 
@@ -156,8 +177,12 @@ async function loadItems() {
   selected = -1;
   openId = null;
   loadingMore = false;
+  const focused = $('items').contains(document.activeElement);
   renderItems();
+  if (focused) $('items').focus();
   $('items').scrollTop = 0;
+  $('status').textContent = items.length
+    ? `${more ? 'First ' : ''}${plural(items.length, 'item')}` : $('items').textContent;
 }
 
 async function loadMore() {
@@ -173,9 +198,12 @@ async function loadMore() {
     const start = items.length;
     items.push(...page.items);
     more = page.more;
-    $('items').querySelector('.more')?.remove();
+    const button = $('items').querySelector('.more');
+    const focused = button && document.activeElement === button;
+    button?.remove();
     $('items').append(...page.items.map((item, i) => renderItem(item, start + i)));
     if (more) $('items').append(moreButton());
+    if (focused) focusItem(start);
   } finally {
     if (mine === generation) loadingMore = false;
   }
@@ -215,11 +243,14 @@ function renderItem(item, index) {
   const row = el('div', { className: 'row', onclick: () => { select(index); run(() => toggle(index)); } },
     star,
     el('span', { className: 'source' }, item.feed_title),
-    el('span', { className: 'summary' },
-      el('b', {}, item.title),
+    el('div', { className: 'summary' },
+      // A click on it, also with the keyboard, is handled by the row.
+      el('h2', {}, el('button', { className: 'open', 'aria-expanded': 'false' },
+        el('span', { className: 'unseen state' }), item.title)),
       el('span', { className: 'snippet' }, item.snippet ? ' – ' + item.snippet : '')),
     el('time', { dateTime: new Date(item.published * 1000).toISOString() }, formatDate(item.published)));
   const node = el('div', { className: 'item' }, row);
+  node.addEventListener('focusin', () => highlight(index));
   updateItem(node, item);
   return node;
 }
@@ -232,7 +263,8 @@ function updateItem(node, item) {
   const star = node.querySelector('.star');
   star.textContent = item.starred ? '★' : '☆';
   star.setAttribute('aria-pressed', item.starred);
-  star.setAttribute('aria-label', 'Star');
+  star.setAttribute('aria-label', `Star ${item.title}`);
+  node.querySelector('.state').textContent = item.read ? '' : 'Unread: ';
   const markButton = node.querySelector('.mark');
   if (markButton) markButton.textContent = item.read ? 'Mark as unread' : 'Mark as read';
 }
@@ -249,18 +281,33 @@ async function setItem(index, change) {
   if (items[index] === item) updateItem(itemNode(index), item);
 }
 
-function select(index) {
-  if (index < 0 || index >= items.length) return false;
+/** Makes this the item that shortcuts apply to. */
+function highlight(index) {
   itemNode(selected)?.classList.remove('selected');
   selected = index;
   itemNode(index).classList.add('selected');
+}
+
+const focusItem = index => itemNode(index)?.querySelector('.open').focus({ preventScroll: true });
+
+function select(index) {
+  if (index < 0 || index >= items.length) return false;
+  highlight(index);
+  focusItem(index);
   itemNode(index).scrollIntoView({ block: 'nearest' });
   if (index >= items.length - 5) run(loadMore);
   return true;
 }
 
 function closeItem() {
-  $('items').querySelector('article')?.remove();
+  const article = $('items').querySelector('article');
+  if (article) {
+    const node = article.parentNode;
+    const focused = article.contains(document.activeElement);
+    article.remove();
+    if (focused) node.querySelector('.open').focus({ preventScroll: true });
+  }
+  $('items').querySelector('.open[aria-expanded=true]')?.setAttribute('aria-expanded', 'false');
   openId = null;
 }
 
@@ -270,11 +317,20 @@ async function toggle(index) {
   closeItem();
   if (wasOpen) return;
   openId = item.id;
-  const { content } = await api('GET', 'items/' + item.id);
+  const opener = itemNode(index).querySelector('.open');
+  opener.setAttribute('aria-expanded', 'true');
+  let content;
+  try {
+    ({ content } = await api('GET', 'items/' + item.id));
+  } catch (error) {
+    if (openId === item.id) closeItem();
+    throw error;
+  }
   if (openId !== item.id) return; // the user has moved on
 
   const body = el('div', { className: 'content' });
   body.innerHTML = content; // sanitized by the server before it was stored
+  tidyContent(body);
   // Episode feeds hold a few preview panels; the comic itself is read on WEBTOON.
   const comic = item.url?.startsWith('https://www.webtoons.com/');
   body.classList.toggle('comic', Boolean(comic));
@@ -290,12 +346,27 @@ async function toggle(index) {
     className: comic ? 'primary' : '', onclick: () => openOriginal(item),
   }, comic ? 'Read episode' : 'View original'));
   const node = itemNode(index);
-  node.append(el('article', {},
-    el('h3', {}, heading), el('p', { className: 'byline' }, byline),
-    ...(comic ? [actions, body] : [body, actions]))); // comic panels are very tall
+  const article = el('article', { tabIndex: -1, 'aria-labelledby': 'article-title' },
+    el('h3', { id: 'article-title' }, heading), el('p', { className: 'byline' }, byline),
+    ...(comic ? [actions, body] : [body, actions])); // comic panels are very tall
+  node.append(article);
+  // Reading starts here, and Space and the arrows scroll; Shift+Tab goes back.
+  if (document.activeElement === opener) article.focus({ preventScroll: true });
   updateItem(node, item);
   $('items').scrollTop = node.offsetTop;
   if (!item.read) await setItem(index, { read: true });
+}
+
+/** Makes up for what feeds leave out. */
+function tidyContent(body) {
+  // Their headings belong below that of the article.
+  const headings = [...body.querySelectorAll('h1, h2, h3, h4, h5, h6')];
+  const top = Math.min(...headings.map(h => Number(h.localName[1])));
+  for (const h of headings) h.setAttribute('aria-level', Math.min(6, Number(h.localName[1]) - top + 4));
+  // Without a description, screen readers would spell out the address.
+  for (const image of body.querySelectorAll('img:not([alt])')) {
+    image.alt = image.width === 1 ? '' : 'Image without a description';
+  }
 }
 
 function openOriginal(item) {
@@ -331,7 +402,8 @@ function showDialog(id) {
   dialog.querySelector('form')?.reset();
   const error = dialog.querySelector('.error');
   if (error) error.textContent = '';
-  document.body.classList.remove('menu');
+  dialog.querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
+  setMenu(false);
   dialog.showModal();
 }
 
@@ -343,15 +415,20 @@ function onSubmit(id, action) {
     event.preventDefault();
     const button = form.querySelector('button.primary');
     const error = form.querySelector('.error');
+    const input = form.querySelector('[required]');
     error.textContent = '';
+    input?.removeAttribute('aria-invalid');
     button.disabled = true;
     try {
       await action(Object.fromEntries(new FormData(form)));
       dialog.close();
     } catch (e) {
       error.textContent = e.message;
+      input?.setAttribute('aria-invalid', 'true');
+      input?.focus();
     } finally {
       button.disabled = false;
+      if (document.activeElement === document.body) (dialog.open ? button : $('heading')).focus();
     }
   });
 }
@@ -387,15 +464,23 @@ onSubmit('edit-dialog', async values => {
 
 // Asks on the button itself, as confirm() does not work everywhere in the app.
 $('unsubscribe').onclick = event => run(async () => {
+  const message = $('edit-dialog').querySelector('.error');
   if (!$('unsubscribe').dataset.sure) {
     $('unsubscribe').dataset.sure = 'yes';
     $('unsubscribe').textContent = 'Delete feed and items?';
+    message.textContent = 'This cannot be undone. Press the button again to delete.';
     return;
   }
   const feed = feeds.find(f => f.id === view.feed);
-  await api('DELETE', 'feeds/' + feed.id);
+  try {
+    await api('DELETE', 'feeds/' + feed.id);
+  } catch (error) {
+    message.textContent = error.message; // a toast would be behind the dialog
+    return;
+  }
   $('edit-dialog').close();
   view = {};
+  $('heading').focus(); // the button that opened this goes away
   await loadFeeds();
   await loadItems();
 }, event.currentTarget);
@@ -419,10 +504,37 @@ $('import').onclick = () => $('opml-file').click();
 $('edit-feed').onclick = editFeed;
 $('mark-all').onclick = markAll;
 $('refresh').onclick = refresh;
-$('menu').onclick = () => document.body.classList.add('menu');
-$('scrim').onclick = () => document.body.classList.remove('menu');
+
+// On narrow windows the sidebar is a menu on top of everything else.
+const menuOpen = () => document.body.classList.contains('menu');
+function setMenu(open) {
+  document.body.classList.toggle('menu', open);
+  $('menu').setAttribute('aria-expanded', open);
+  document.querySelector('main').inert = open;
+}
+function closeMenu() {
+  setMenu(false);
+  $('menu').focus();
+}
+$('menu').onclick = () => {
+  setMenu(true);
+  $('close-menu').focus();
+};
+$('close-menu').onclick = closeMenu;
+$('scrim').onclick = closeMenu;
+matchMedia('(max-width: 760px)').onchange = event => { if (!event.matches) setMenu(false); };
+$('skip').onclick = event => {
+  event.preventDefault();
+  $('items').focus();
+};
 for (const button of document.querySelectorAll('[data-close]')) {
   button.onclick = () => button.closest('dialog').close();
+}
+for (const dialog of document.querySelectorAll('dialog')) {
+  // What opened it may be in the menu, which has closed since.
+  dialog.addEventListener('close', () => {
+    if (document.activeElement === document.body) $('heading').focus();
+  });
 }
 
 // People may share this browser, so remember it per page.
@@ -430,7 +542,8 @@ const showKey = 'show:' + location.pathname;
 $('show').value = localStorage.getItem(showKey) === 'all' ? 'all' : 'unread';
 $('show').onchange = () => {
   localStorage.setItem(showKey, $('show').value);
-  $('show').blur();
+  // Leave it for the shortcuts, but not when going through it with the keyboard.
+  if (!$('show').matches(':focus-visible')) $('show').blur();
   run(loadItems);
 };
 
@@ -445,6 +558,11 @@ $('items').addEventListener('scroll', () => {
   if (list.scrollHeight - list.scrollTop - list.clientHeight < 600) run(loadMore);
 });
 
+// Single keys get in the way of speech input, so they can be turned off.
+const shortcutsKey = 'shortcuts';
+$('shortcuts').checked = localStorage.getItem(shortcutsKey) !== 'off';
+$('shortcuts').onchange = () => localStorage.setItem(shortcutsKey, $('shortcuts').checked ? 'on' : 'off');
+
 let pendingG = false;
 document.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
@@ -452,6 +570,12 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Escape') event.target.blur();
     return;
   }
+  if (event.key === 'Escape') {
+    if (menuOpen()) closeMenu();
+    else toast('');
+    return;
+  }
+  if (menuOpen() || !$('shortcuts').checked) return;
   // Let Enter activate whatever button or link has the focus.
   if (event.key === 'Enter' && event.target.closest('button, a, audio, video')) return;
   const afterG = pendingG;
