@@ -522,7 +522,7 @@ $('menu').onclick = () => {
 };
 $('close-menu').onclick = closeMenu;
 $('scrim').onclick = closeMenu;
-matchMedia('(max-width: 760px)').onchange = () => setMenu(false);
+matchMedia('(max-width: 760px)').onchange = event => { if (!event.matches) setMenu(false); };
 $('skip').onclick = event => {
   event.preventDefault();
   $('items').focus();
