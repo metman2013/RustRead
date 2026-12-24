@@ -42,6 +42,27 @@ const site = createServer((request, response) => {
 await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
 const siteUrl = `http://127.0.0.1:${site.address().port}`;
 
+// What browsers export, with folders, a feed that is followed already and some
+// websites without any.
+const bookmarks = {
+  name: 'bookmarks.html', mimeType: 'text/html', buffer: Buffer.from(`<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+<DL><p>
+  <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+  <DL><p>
+    <DT><A HREF="${siteUrl}/feed3">On the bar</A>
+    <DT><H3>Reading &amp; more</H3>
+    <DL><p>
+      <DT><A HREF="${siteUrl}/feed4" ICON="data:image/png;base64,AAAA">In a folder</A>
+      <DT><A HREF="${siteUrl}/nothing">Without a feed</A>
+      <DT><A HREF="${siteUrl}/feed1">Followed already</A>
+    </DL><p>
+    <DT><A HREF="javascript:alert(1)">A bookmarklet</A>
+  </DL><p>
+</DL><p>`),
+};
+
 // ---- RustRead ---------------------------------------------------------------
 
 const folder = mkdtempSync(join(tmpdir(), 'rustread-'));
@@ -151,8 +172,18 @@ try {
     await scan('open item');
     if (size === 'narrow') await page.click('#menu');
     await scan('subscriptions');
+    // The opposite of the device, with everything still readable.
+    const dark = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+    await page.selectOption('#theme', dark ? 'light' : 'dark');
+    await scan('other theme');
+    await page.selectOption('#theme', 'auto');
     await page.click('#subscribe');
     await scan('subscribe');
+    await page.keyboard.press('Escape');
+    await page.setInputFiles('#opml-file', bookmarks);
+    await page.waitForSelector('#bookmarks-progress', { state: 'hidden' });
+    await page.check('#bookmarks li:first-child input');
+    await scan('bookmarks');
     await page.keyboard.press('Escape');
     if (size === 'narrow') await page.click('#menu');
     await page.click('#help');
@@ -248,6 +279,49 @@ try {
     await page.focus('#refresh');
     await key('?');
     return same(await page.isVisible('#help-dialog'), false);
+  });
+
+  await step('chosen bookmarks are followed, in their folder', async () => {
+    await page.reload();
+    await page.waitForSelector('#nav button');
+    await page.setInputFiles('#opml-file', bookmarks);
+    await page.waitForSelector('#bookmarks-progress', { state: 'hidden' });
+    const wrong = same(await page.textContent('#bookmarks-done'),
+      '2 new feeds found on 4 websites. You already follow 1. Choose which to follow.');
+    if (wrong) return wrong;
+    await page.click('#bookmarks-dialog .primary');
+    await page.waitForSelector('#bookmarks-dialog .error:has-text("at least one")');
+    await page.check('#bookmarks li:has-text("Reading & more") input');
+    await page.click('text=Subscribe to 1');
+    await page.waitForSelector('#nav li:has(> button[title="Reading & more"]) li');
+    const { feeds } = await api('GET', '/Sam/api/feeds');
+    return same(feeds.map(f => f.url.split('/').pop()).sort().join(), 'feed1,feed2,feed4');
+  });
+  await step('closing stops the search for feeds', async () => {
+    let asked = 0;
+    await page.route('**/feeds/find', async route => {
+      asked++;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await route.fulfill({ status: 422, json: { error: 'no feed' } });
+    });
+    const links = Array.from({ length: 40 }, (_, n) => `<DT><A HREF="${siteUrl}/${n}">x</A>`).join('');
+    const buffer = Buffer.from(`<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>${links}</DL>`);
+    await page.setInputFiles('#opml-file', { ...bookmarks, buffer });
+    await page.waitForSelector('#bookmarks-dialog[open]');
+    await key('Escape');
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await page.unroute('**/feeds/find');
+    return asked <= 6 ? '' : `${asked} were still asked`;
+  });
+  await step('the theme is remembered', async () => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const saved = page.waitForResponse('**/api/settings');
+    await page.selectOption('#theme', 'light');
+    await saved;
+    await page.reload();
+    await page.waitForSelector('#nav button');
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    return same(await page.inputValue('#theme'), 'light') || same(background, 'rgb(255, 255, 255)');
   });
 
   await page.setViewportSize(sizes.narrow);

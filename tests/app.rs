@@ -285,6 +285,31 @@ async fn failures_are_reported_and_edits_persist() {
 }
 
 #[tokio::test]
+async fn found_feeds_are_only_followed_when_chosen() {
+    let site = Site::start(2).await;
+    let reader = Reader::start().await;
+    let found = reader
+        .ok(Method::POST, "feeds/find", json!({ "url": site.url }))
+        .await;
+    let url = format!("{}/my-feed", site.url);
+    assert_eq!(found, json!({ "url": url, "title": "Blog" }));
+    assert_eq!(reader.get("feeds").await["feeds"], json!([]));
+    let missing = json!({ "url": format!("{}/nope", site.url) });
+    let (status, _) = reader.call(Method::POST, "feeds/find", missing).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let chosen = json!([
+        { "url": url, "title": "Blog", "folder": "News" },
+        { "url": "javascript:alert(1)", "title": "Bad", "folder": null },
+    ]);
+    let result = reader.ok(Method::POST, "feeds/import", chosen).await;
+    assert_eq!(result, json!({ "added": 1, "existing": 0 }));
+    reader.ok(Method::POST, "refresh", Value::Null).await;
+    assert_eq!(reader.get("feeds").await["feeds"][0]["folder"], "News");
+    assert_eq!(reader.unread().await, 2);
+}
+
+#[tokio::test]
 async fn unsubscribing_removes_items() {
     let site = Site::start(2).await;
     let reader = Reader::start().await;
@@ -379,6 +404,20 @@ async fn people_have_separate_pages() {
     let edit = json!({ "read": true });
     let other = call(Method::PATCH, "/Alex/api/items/1", edit.clone()).await;
     assert_eq!(other.status(), 404);
+
+    // So is the theme, which the page has from the start.
+    let theme = |name| call(Method::PATCH, name, json!({ "theme": "light" }));
+    assert_eq!(theme("/Alex/api/settings").await.status(), 200);
+    let shows = async |path: &str, theme: &str| {
+        let page = get(path).await.text().await.unwrap();
+        page.contains(&format!("data-theme=\"{theme}\""))
+    };
+    assert!(shows("/Alex/", "light").await && shows("/Sam/", "auto").await);
+    let page = get("/Sam/").await.text().await.unwrap();
+    assert!(page.contains(&format!("Build {}<", rustread::BUILD)));
+    let odd = json!({ "theme": "\"><script>" });
+    let odd = call(Method::PATCH, "/Alex/api/settings", odd).await;
+    assert_eq!(odd.status(), 422);
 
     // The same feed can be followed by both without sharing what was read.
     call(Method::POST, "/Alex/api/feeds", feed).await;

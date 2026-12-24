@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "rustread"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "rustread-app"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "reqwest",

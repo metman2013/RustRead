@@ -16,6 +16,7 @@ use crate::db::{Db, FeedSource};
 
 const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 const CONCURRENT_FETCHES: usize = 8;
+const FIND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ParsedFeed {
@@ -48,7 +49,7 @@ pub fn client() -> Result<Client> {
             .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
     );
     Ok(builder
-        .user_agent(concat!("RustRead/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("RustRead/{}", crate::BUILD))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()?)
@@ -326,6 +327,35 @@ fn webtoon_feed(url: &Url) -> Option<Url> {
     Url::parse(&feed).ok()
 }
 
+/// Finds a feed given its address or that of the website it belongs to.
+async fn discover(client: &Client, input: &str) -> Result<(Page, ParsedFeed)> {
+    let page = download(client, &normalize(input)?, None, None)
+        .await?
+        .context("the server sent an empty answer")?;
+    if let Ok(feed) = parse(&page.body, &page.url) {
+        return Ok((page, feed));
+    }
+    let candidates = feed_candidates(&String::from_utf8_lossy(&page.body), &page.url);
+    for url in candidates {
+        if let Ok(Some(page)) = download(client, url.as_str(), None, None).await
+            && let Ok(feed) = parse(&page.body, &page.url)
+        {
+            return Ok((page, feed));
+        }
+    }
+    bail!("no feed found at that address")
+}
+
+/// The address and title of the feed at an address. Gives up after a while, as
+/// this is asked about many websites at once.
+pub async fn find(client: &Client, input: &str) -> Result<(String, String)> {
+    let (page, feed) = tokio::time::timeout(FIND_TIMEOUT, discover(client, input))
+        .await
+        .context("the server took too long to answer")??;
+    let url = String::from(page.url);
+    Ok((url.clone(), feed.title.unwrap_or(url)))
+}
+
 /// Subscribes to a feed given its address or that of the website it belongs
 /// to. Returns the feed id and whether the subscription is new.
 pub async fn subscribe(
@@ -334,29 +364,12 @@ pub async fn subscribe(
     input: &str,
     folder: Option<&str>,
 ) -> Result<(i64, bool)> {
-    let page = download(client, &normalize(input)?, None, None)
-        .await?
-        .context("the server sent an empty answer")?;
-    if let Ok(feed) = parse(&page.body, &page.url) {
-        return save(db, &page, &feed, folder);
-    }
-    let candidates = feed_candidates(&String::from_utf8_lossy(&page.body), &page.url);
-    for url in candidates {
-        if let Ok(Some(page)) = download(client, url.as_str(), None, None).await
-            && let Ok(feed) = parse(&page.body, &page.url)
-        {
-            return save(db, &page, &feed, folder);
-        }
-    }
-    bail!("no feed found at that address")
-}
-
-fn save(db: &Db, page: &Page, feed: &ParsedFeed, folder: Option<&str>) -> Result<(i64, bool)> {
+    let (page, feed) = discover(client, input).await?;
     let title = feed.title.as_deref().unwrap_or(page.url.as_str());
     let (id, new) = db.add_feed(page.url.as_str(), title, folder)?;
     db.store(
         id,
-        feed,
+        &feed,
         page.etag.as_deref(),
         page.last_modified.as_deref(),
     )?;

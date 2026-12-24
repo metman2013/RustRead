@@ -42,6 +42,10 @@ CREATE INDEX items_by_feed ON items (feed_id, read);
 CREATE INDEX items_starred ON items (starred) WHERE starred = 1;
 ";
 
+/// Came later. Versions that do not know this table can still use the database.
+const SETTINGS: &str =
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+
 /// The database in the user's data directory, which is created if necessary.
 pub fn default_path() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("", "", "rustread")
@@ -196,12 +200,31 @@ impl Db {
             }
             v => bail!("the database was created by a newer version of RustRead (schema {v})"),
         }
+        conn.execute_batch(SETTINGS)?;
         Ok(conn)
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic mid-transaction rolls back, so a poisoned lock is still usable.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
     }
 
     pub fn feeds(&self) -> Result<Vec<Feed>> {

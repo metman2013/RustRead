@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{theme}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -21,7 +21,15 @@
       <button id="import">Import</button>
       <a href="api/opml" download="rustread.opml">Export</a>
       <button id="help">Shortcuts</button>
-      <input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden>
+      <label>Theme
+        <select id="theme">
+          <option value="auto">Like device</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <span id="build">Build {build}</span>
+      <input type="file" id="opml-file" accept=".opml,.xml,.html,.htm,text/xml,text/x-opml,text/html" hidden>
     </footer>
   </aside>
   <div id="scrim"></div>
@@ -79,6 +87,23 @@
     </form>
   </dialog>
   <datalist id="folders"></datalist>
+
+  <dialog id="bookmarks-dialog" aria-labelledby="bookmarks-title">
+    <form method="dialog">
+      <h2 id="bookmarks-title">Import bookmarks</h2>
+      <p id="bookmarks-status"></p>
+      <progress id="bookmarks-progress" aria-labelledby="bookmarks-status"></progress>
+      <p class="unseen" id="bookmarks-done" role="status"></p>
+      <ul id="bookmarks" role="list" aria-label="Feeds found"></ul>
+      <p class="error" role="alert"></p>
+      <div class="buttons">
+        <button type="button" id="bookmarks-all">Select all</button>
+        <span class="spacer"></span>
+        <button type="button" data-close>Cancel</button>
+        <button class="primary">Subscribe</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="help-dialog" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard shortcuts</h2>

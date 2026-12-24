@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 
 /// A clean, simple feed reader that runs on your own computer.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = rustread::BUILD)]
 struct Args {
     /// Port to serve the reader on
     #[arg(long, default_value_t = 7878)]

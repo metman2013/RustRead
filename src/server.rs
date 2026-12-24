@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::db::Filter;
+use crate::opml::Subscription;
 use crate::users::{People, User};
 use crate::{feed, opml};
 
@@ -170,8 +171,18 @@ fn page(html: impl IntoResponse) -> Response {
     (headers, html).into_response()
 }
 
-fn reader_page() -> Response {
-    page(include_str!("../web/index.html"))
+/// Has the theme in it from the start, so that the wrong one never flashes up.
+fn reader_page(user: &User) -> ApiResult<Response> {
+    let theme = match user.db.setting("theme")?.as_deref() {
+        Some("light") => "light",
+        Some("dark") => "dark",
+        _ => "auto",
+    };
+    Ok(page(
+        include_str!("../web/index.html")
+            .replace("{theme}", theme)
+            .replace("{build}", crate::BUILD),
+    ))
 }
 
 /// Asks for the first name.
@@ -181,17 +192,17 @@ fn name_page(intro: &str, instead: &str) -> Response {
 }
 
 /// What is there depends on who reads here; see [`People`].
-async fn start_page(State(app): Shared) -> Response {
+async fn start_page(State(app): Shared) -> ApiResult<Response> {
     let users = app.people.all();
-    match users.first() {
+    Ok(match users.first() {
         None => name_page(
             "Welcome! What’s your name? You can add more people afterwards, \
              each with their own feeds.",
             "<button type=\"button\" id=\"alone\">It’s just me</button>",
         ),
-        Some(first) if first.name.is_empty() => reader_page(),
+        Some(first) if first.name.is_empty() => reader_page(first)?,
         Some(_) => people_page(&users),
-    }
+    })
 }
 
 /// Where somebody reading without a name starts to share.
@@ -233,11 +244,14 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) -> std::io::Result<()> 
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/feeds", get(list_feeds).post(add_feed))
+        .route("/feeds/find", post(find_feed))
+        .route("/feeds/import", post(import_feeds))
         .route("/feeds/{id}", patch(edit_feed).delete(delete_feed))
         .route("/items", get(list_items))
         .route("/items/{id}", get(get_item).patch(edit_item))
         .route("/mark-read", post(mark_read))
         .route("/refresh", post(refresh))
+        .route("/settings", patch(edit_settings))
         .route(
             "/opml",
             get(export_opml)
@@ -294,7 +308,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/{user}",
             get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
         )
-        .route("/{user}/", get(async |_: Me| reader_page()))
+        .route("/{user}/", get(async |me: Me| reader_page(&me)))
         .route("/{user}/manifest.json", get(manifest))
         .nest("/{user}/api", api);
     assets
@@ -394,6 +408,30 @@ async fn list_feeds(me: Me) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Theme {
+    /// Like the device.
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    theme: Theme,
+}
+
+async fn edit_settings(me: Me, Json(settings): Json<Settings>) -> ApiResult {
+    let theme = match settings.theme {
+        Theme::Auto => "auto",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    };
+    me.db.set_setting("theme", theme)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
 struct NewFeed {
     url: String,
     folder: Option<String>,
@@ -404,6 +442,19 @@ async fn add_feed(State(app): Shared, me: Me, Json(new): Json<NewFeed>) -> ApiRe
         .await
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
     Ok(Json(json!({ "id": id, "added": added })))
+}
+
+#[derive(Deserialize)]
+struct Site {
+    url: String,
+}
+
+/// Tells which feed an address leads to, without subscribing.
+async fn find_feed(State(app): Shared, _: Me, Json(site): Json<Site>) -> ApiResult {
+    let (url, title) = feed::find(&app.client, &site.url)
+        .await
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    Ok(Json(json!({ "url": url, "title": title })))
 }
 
 #[derive(Deserialize)]
@@ -492,8 +543,18 @@ async fn export_opml(me: Me) -> ApiResult<impl IntoResponse> {
 async fn import_opml(me: Me, body: String) -> ApiResult {
     let subscriptions = opml::parse(&body)
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    add_all(&me, &subscriptions)
+}
+
+/// The same for feeds that were found before.
+async fn import_feeds(me: Me, Json(mut feeds): Json<Vec<Subscription>>) -> ApiResult {
+    feeds.retain(|f| opml::is_web_address(&f.url));
+    add_all(&me, &feeds)
+}
+
+fn add_all(me: &User, subscriptions: &[Subscription]) -> ApiResult {
     let mut added = 0;
-    for s in &subscriptions {
+    for s in subscriptions {
         let (_, new) = me.db.add_feed(&s.url, &s.title, s.folder.as_deref())?;
         added += usize::from(new);
     }

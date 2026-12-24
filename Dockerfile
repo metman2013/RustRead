@@ -2,6 +2,7 @@ FROM rust:1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake
 WORKDIR /src
 COPY . .
+ARG RUSTREAD_BUILD
 RUN cargo build --locked --release
 
 FROM debian:trixie-slim

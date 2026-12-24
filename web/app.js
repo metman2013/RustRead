@@ -43,7 +43,10 @@ async function api(method, path, body) {
     throw new Error('RustRead is not running');
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(data.error || `Request failed (${response.status})`);
+    throw Object.assign(error, { status: response.status });
+  }
   return data;
 }
 
@@ -214,7 +217,7 @@ const moreButton = () => el('button', { className: 'more', onclick: () => run(lo
 function renderItems() {
   if (!items.length) {
     let message = 'Nothing here.';
-    if (!feeds.length) message = 'Welcome! Subscribe to a website, or import an OPML file from another reader.';
+    if (!feeds.length) message = 'Welcome! Subscribe to a website, or import your bookmarks or the feeds of another reader.';
     else if ($('search').value.trim()) message = 'No matching items.';
     else if (view.starred) message = 'Star items to keep them here.';
     else if ($('show').value === 'unread') message = 'You’re all caught up.';
@@ -490,10 +493,128 @@ $('opml-file').onchange = event => run(async () => {
   if (!file) return;
   const text = await file.text();
   event.target.value = '';
-  const { added, existing } = await api('POST', 'opml', text);
+  if (/^\s*<!doctype netscape-bookmark/i.test(text)) await findBookmarkedFeeds(text);
+  else await imported(await api('POST', 'opml', text));
+});
+
+async function imported({ added, existing }) {
   await loadFeeds();
   toast(`Imported ${plural(added, 'feed')}` + (existing ? `; ${existing} already there` : ''));
   if (added) refresh();
+}
+
+// ---- Bookmarks ------------------------------------------------------------
+
+/** The websites in a file of bookmarks, which all browsers write alike. */
+function parseBookmarks(html) {
+  const sites = new Map();
+  for (const link of new DOMParser().parseFromString(html, 'text/html').querySelectorAll('a[href]')) {
+    const url = link.getAttribute('href');
+    if (!/^https?:/i.test(url) || sites.has(url)) continue;
+    // The name of a folder comes before the list of what is in it.
+    let name = link.closest('dl')?.previousElementSibling;
+    while (name?.localName === 'p') name = name.previousElementSibling;
+    // The browser's own folders say nothing about what is inside.
+    const folder = name?.localName === 'h3'
+      && !name.hasAttribute('personal_toolbar_folder') && !name.hasAttribute('unfiled_bookmarks_folder');
+    sites.set(url, { url, folder: folder ? name.textContent.trim() : null });
+  }
+  return [...sites.values()];
+}
+
+/** The search in progress; replaced or cleared to stop it. */
+let search = null;
+
+/** Asks every bookmarked website for its feed, and offers those found. */
+async function findBookmarkedFeeds(text) {
+  const sites = parseBookmarks(text);
+  if (!sites.length) throw new Error('There are no websites in these bookmarks');
+  showDialog('bookmarks-dialog');
+  const mine = search = {};
+  const known = new Set(feeds.map(f => f.url));
+  let checked = 0;
+  let already = 0;
+  $('bookmarks').replaceChildren();
+  $('bookmarks-done').textContent = '';
+  $('bookmarks-progress').hidden = false;
+  $('bookmarks-progress').max = sites.length;
+  const found = () => $('bookmarks').children.length;
+  const report = () => {
+    $('bookmarks-progress').value = checked;
+    $('bookmarks-status').textContent = `Looking for feeds: ${checked} of ${plural(sites.length, 'website')} checked, `
+      + `${found()} found. You can already choose.`;
+    updateBookmarks();
+  };
+  report();
+
+  const queue = [...sites.entries()];
+  const worker = async () => {
+    while (search === mine && queue.length) {
+      const [index, site] = queue.shift();
+      try {
+        const feed = await api('POST', 'feeds/find', { url: site.url });
+        if (search !== mine) return;
+        // Several bookmarks can lead to the same feed.
+        if (known.has(feed.url)) already += feeds.some(f => f.url === feed.url);
+        else {
+          known.add(feed.url);
+          offerFeed(index, { ...feed, folder: site.folder });
+        }
+      } catch (error) {
+        if (error.status !== 422) throw error; // otherwise it just has no feed
+      }
+      if (search !== mine) return;
+      checked++;
+      report();
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: 6 }, worker));
+  } catch (error) {
+    if (search !== mine) return;
+    search = null;
+    $('bookmarks-dialog').querySelector('.error').textContent = error.message;
+  }
+  if (search !== mine && search !== null || !$('bookmarks-dialog').open) return;
+  $('bookmarks-progress').hidden = true;
+  $('bookmarks-status').textContent = $('bookmarks-done').textContent =
+    `${found() || 'No'} new feed${found() === 1 ? '' : 's'} found on ${plural(checked, 'website')}.`
+    + (already ? ` You already follow ${already}.` : '')
+    + (found() ? ' Choose which to follow.' : '');
+}
+
+/** Lists a feed in the order of the bookmarks, whichever answers first. */
+function offerFeed(index, feed) {
+  const box = el('input', { type: 'checkbox', onchange: updateBookmarks });
+  const entry = el('li', {}, el('label', { className: 'check' }, box,
+    el('span', {}, feed.title,
+      el('small', {}, [new URL(feed.url).host, feed.folder].filter(Boolean).join(' · ')))));
+  Object.assign(entry, { index, feed });
+  $('bookmarks').insertBefore(entry, [...$('bookmarks').children].find(e => e.index > index) ?? null);
+}
+
+const bookmarkBoxes = () => [...$('bookmarks').querySelectorAll('input')];
+
+function updateBookmarks() {
+  const boxes = bookmarkBoxes();
+  const chosen = boxes.filter(box => box.checked).length;
+  $('bookmarks-all').hidden = !boxes.length;
+  $('bookmarks-all').textContent = boxes.length && chosen === boxes.length ? 'Select none' : 'Select all';
+  $('bookmarks-dialog').querySelector('.primary').textContent = chosen ? `Subscribe to ${chosen}` : 'Subscribe';
+}
+
+$('bookmarks-all').onclick = () => {
+  const boxes = bookmarkBoxes();
+  const all = boxes.some(box => !box.checked);
+  for (const box of boxes) box.checked = all;
+  updateBookmarks();
+};
+$('bookmarks-dialog').addEventListener('close', () => { search = null; });
+
+onSubmit('bookmarks-dialog', async () => {
+  const chosen = [...$('bookmarks').children].filter(e => e.querySelector('input').checked).map(e => e.feed);
+  if (!chosen.length) throw new Error('Choose at least one feed');
+  await imported(await api('POST', 'feeds/import', chosen));
 });
 
 // ---- Wiring ---------------------------------------------------------------
@@ -546,6 +667,20 @@ $('show').onchange = () => {
   if (!$('show').matches(':focus-visible')) $('show').blur();
   run(loadItems);
 };
+
+// Kept on the server, so that it is the same on all of a person's devices.
+const root = document.documentElement;
+$('theme').value = root.dataset.theme;
+$('theme').onchange = () => run(async () => {
+  const before = root.dataset.theme;
+  root.dataset.theme = $('theme').value;
+  try {
+    await api('PATCH', 'settings', { theme: $('theme').value });
+  } catch (error) {
+    root.dataset.theme = $('theme').value = before;
+    throw error;
+  }
+});
 
 let searchTimer;
 $('search').oninput = () => {

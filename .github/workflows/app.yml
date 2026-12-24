@@ -1,8 +1,6 @@
 name: App
 on:
-  push:
-    branches: [main]
-  pull_request:
+  pull_request: # release.yml builds the app for main
 # A newer commit makes the checks of the previous one pointless.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -10,6 +8,7 @@ concurrency:
 permissions:
   contents: read
 env:
+  RUSTREAD_BUILD: ${{ github.run_number }}
   RUSTREAD_DEFAULT_SERVER: ${{ vars.RUSTREAD_DEFAULT_SERVER }}
 defaults:
   run:
@@ -19,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,14 +29,14 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: npm ci
-      - run: npm run tauri -- build --ci -- --locked
+      - run: node build-number.js
+      - run: npm run tauri -- build --ci --config build-number.json -- --locked
       - uses: actions/upload-artifact@v4
         with:
           name: rustread-app-${{ matrix.os }}
           path: |
             app/target/release/bundle/deb/*.deb
             app/target/release/bundle/appimage/*.AppImage
-            app/target/release/bundle/dmg/*.dmg
             app/target/release/bundle/nsis/*.exe
 
   android:
@@ -55,8 +54,13 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           echo "NDK_HOME=$NDK_HOME" >> "$GITHUB_ENV"
           sh android/prepare.sh
-      - run: npm run tauri -- android build --ci --apk --target aarch64
+      - run: node build-number.js
+      - run: npm run tauri -- android build --ci --config build-number.json --apk --target aarch64
       - run: sh android/sign.sh "$PWD/rustread-test.apk"
+      - name: Check that Android sees the build number
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt" dump badging rustread-test.apk | tee /dev/stderr | grep -q "versionCode='$((1000000 + RUSTREAD_BUILD))'"
       - uses: actions/upload-artifact@v4
         with:
           name: rustread-app-android

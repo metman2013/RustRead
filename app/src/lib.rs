@@ -18,10 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::net::TcpListener;
 
 /// By this the server's pages know to offer the way back to the setup page.
-const USER_AGENT: &str = concat!(
-    "Mozilla/5.0 (compatible) AppleWebKit/537.36 RustReadApp/",
-    env!("CARGO_PKG_VERSION")
-);
+const USER_AGENT: &str = "Mozilla/5.0 (compatible) AppleWebKit/537.36 RustReadApp";
 /// Where that link leads. The name can never exist, so it cannot clash.
 const SETUP_HOST: &str = "rustread.invalid";
 
@@ -253,7 +250,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let (links, popups) = (app.handle().clone(), app.handle().clone());
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-        .user_agent(USER_AGENT)
+        .user_agent(&format!("{USER_AGENT}/{}", rustread::BUILD))
         .on_navigation(move |url| may_navigate(&links, url))
         .on_new_window(move |url, _| {
             open_outside(&popups, &url);

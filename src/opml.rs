@@ -4,10 +4,11 @@ use anyhow::{Context, Result, bail};
 use quick_xml::escape::escape;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
+use serde::Deserialize;
 
 use crate::db::Feed;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Subscription {
     pub url: String,
     pub title: String,
@@ -26,6 +27,10 @@ fn attribute(tag: &BytesStart, name: &str) -> Option<String> {
             Err(_) => a.value.trim().to_owned(),
         })
         .filter(|v| !v.is_empty())
+}
+
+pub fn is_web_address(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
@@ -57,7 +62,7 @@ pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
         let title = attribute(tag, "title").or_else(|| attribute(tag, "text"));
         let url = attribute(tag, "xmlUrl");
         if let Some(url) = &url
-            && (url.starts_with("http://") || url.starts_with("https://"))
+            && is_web_address(url)
         {
             feeds.push(Subscription {
                 url: url.clone(),
@@ -70,7 +75,7 @@ pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
         }
     }
     if !is_opml {
-        bail!("not a valid OPML file");
+        bail!("that is neither an OPML file nor bookmarks exported by a browser");
     }
     Ok(feeds)
 }
