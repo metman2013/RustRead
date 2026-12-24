@@ -13,6 +13,8 @@
   --button: #b7410e;
   --danger: light-dark(#b3261e, #ff8a80);
 }
+[data-theme=light] { color-scheme: light; }
+[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
@@ -67,6 +69,9 @@ a { color: var(--accent); }
 #sidebar footer button, #sidebar footer a {
   border: 0; background: none; padding: 3px 0; color: var(--muted); text-decoration: none; font-size: 13px;
 }
+#sidebar footer { align-items: center; }
+#sidebar footer label { color: var(--muted); font-size: 13px; }
+#theme { padding: 2px 4px; margin-left: 4px; color: var(--text); }
 #sidebar footer :is(button, a):hover { color: var(--text); text-decoration: underline; }
 #scrim { display: none; }
 

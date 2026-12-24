@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{theme}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -21,6 +21,13 @@
       <button id="import">Import</button>
       <a href="api/opml" download="rustread.opml">Export</a>
       <button id="help">Shortcuts</button>
+      <label>Theme
+        <select id="theme">
+          <option value="auto">Like device</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
       <input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden>
     </footer>
   </aside>

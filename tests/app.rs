@@ -380,6 +380,18 @@ async fn people_have_separate_pages() {
     let other = call(Method::PATCH, "/Alex/api/items/1", edit.clone()).await;
     assert_eq!(other.status(), 404);
 
+    // So is the theme, which the page has from the start.
+    let theme = |name| call(Method::PATCH, name, json!({ "theme": "light" }));
+    assert_eq!(theme("/Alex/api/settings").await.status(), 200);
+    let shows = async |path: &str, theme: &str| {
+        let page = get(path).await.text().await.unwrap();
+        page.contains(&format!("data-theme=\"{theme}\""))
+    };
+    assert!(shows("/Alex/", "light").await && shows("/Sam/", "auto").await);
+    let odd = json!({ "theme": "\"><script>" });
+    let odd = call(Method::PATCH, "/Alex/api/settings", odd).await;
+    assert_eq!(odd.status(), 422);
+
     // The same feed can be followed by both without sharing what was read.
     call(Method::POST, "/Alex/api/feeds", feed).await;
     call(Method::PATCH, "/alex/api/items/1", edit).await;

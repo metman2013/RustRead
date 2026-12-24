@@ -10,7 +10,7 @@ Windows), and read in your browser. Your feeds live in one SQLite file.
 - Folders, stars, search, unread counts
 - Google Reader's keyboard shortcuts (`j`, `k`, `s`, `m`, `v`, ... press `?`)
 - OPML import and export, to move in from or out to other readers
-- Light and dark, desktop and phone layouts
+- Light and dark, chosen per person or following the device; desktop and phone layouts
 
 ## Host it with Docker
 

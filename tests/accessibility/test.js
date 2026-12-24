@@ -151,6 +151,11 @@ try {
     await scan('open item');
     if (size === 'narrow') await page.click('#menu');
     await scan('subscriptions');
+    // The opposite of the device, with everything still readable.
+    const dark = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+    await page.selectOption('#theme', dark ? 'light' : 'dark');
+    await scan('other theme');
+    await page.selectOption('#theme', 'auto');
     await page.click('#subscribe');
     await scan('subscribe');
     await page.keyboard.press('Escape');
@@ -248,6 +253,17 @@ try {
     await page.focus('#refresh');
     await key('?');
     return same(await page.isVisible('#help-dialog'), false);
+  });
+
+  await step('the theme is remembered', async () => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const saved = page.waitForResponse('**/api/settings');
+    await page.selectOption('#theme', 'light');
+    await saved;
+    await page.reload();
+    await page.waitForSelector('#nav button');
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    return same(await page.inputValue('#theme'), 'light') || same(background, 'rgb(255, 255, 255)');
   });
 
   await page.setViewportSize(sizes.narrow);

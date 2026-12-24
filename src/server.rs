@@ -170,8 +170,16 @@ fn page(html: impl IntoResponse) -> Response {
     (headers, html).into_response()
 }
 
-fn reader_page() -> Response {
-    page(include_str!("../web/index.html"))
+/// Has the theme in it from the start, so that the wrong one never flashes up.
+fn reader_page(user: &User) -> ApiResult<Response> {
+    let theme = match user.db.setting("theme")?.as_deref() {
+        Some("light") => "light",
+        Some("dark") => "dark",
+        _ => "auto",
+    };
+    Ok(page(
+        include_str!("../web/index.html").replace("{theme}", theme),
+    ))
 }
 
 /// Asks for the first name.
@@ -181,17 +189,17 @@ fn name_page(intro: &str, instead: &str) -> Response {
 }
 
 /// What is there depends on who reads here; see [`People`].
-async fn start_page(State(app): Shared) -> Response {
+async fn start_page(State(app): Shared) -> ApiResult<Response> {
     let users = app.people.all();
-    match users.first() {
+    Ok(match users.first() {
         None => name_page(
             "Welcome! What’s your name? You can add more people afterwards, \
              each with their own feeds.",
             "<button type=\"button\" id=\"alone\">It’s just me</button>",
         ),
-        Some(first) if first.name.is_empty() => reader_page(),
+        Some(first) if first.name.is_empty() => reader_page(first)?,
         Some(_) => people_page(&users),
-    }
+    })
 }
 
 /// Where somebody reading without a name starts to share.
@@ -238,6 +246,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/items/{id}", get(get_item).patch(edit_item))
         .route("/mark-read", post(mark_read))
         .route("/refresh", post(refresh))
+        .route("/settings", patch(edit_settings))
         .route(
             "/opml",
             get(export_opml)
@@ -294,7 +303,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/{user}",
             get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
         )
-        .route("/{user}/", get(async |_: Me| reader_page()))
+        .route("/{user}/", get(async |me: Me| reader_page(&me)))
         .route("/{user}/manifest.json", get(manifest))
         .nest("/{user}/api", api);
     assets
@@ -391,6 +400,30 @@ async fn list_feeds(me: Me) -> ApiResult {
         "feeds": me.db.feeds()?,
         "user": me.name,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Theme {
+    /// Like the device.
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    theme: Theme,
+}
+
+async fn edit_settings(me: Me, Json(settings): Json<Settings>) -> ApiResult {
+    let theme = match settings.theme {
+        Theme::Auto => "auto",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    };
+    me.db.set_setting("theme", theme)?;
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]

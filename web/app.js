@@ -547,6 +547,20 @@ $('show').onchange = () => {
   run(loadItems);
 };
 
+// Kept on the server, so that it is the same on all of a person's devices.
+const root = document.documentElement;
+$('theme').value = root.dataset.theme;
+$('theme').onchange = () => run(async () => {
+  const before = root.dataset.theme;
+  root.dataset.theme = $('theme').value;
+  try {
+    await api('PATCH', 'settings', { theme: $('theme').value });
+  } catch (error) {
+    root.dataset.theme = $('theme').value = before;
+    throw error;
+  }
+});
+
 let searchTimer;
 $('search').oninput = () => {
   clearTimeout(searchTimer);
