@@ -28,7 +28,7 @@
           <option value="dark">Dark</option>
         </select>
       </label>
-      <input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden>
+      <input type="file" id="opml-file" accept=".opml,.xml,.html,.htm,text/xml,text/x-opml,text/html" hidden>
     </footer>
   </aside>
   <div id="scrim"></div>
@@ -86,6 +86,23 @@
     </form>
   </dialog>
   <datalist id="folders"></datalist>
+
+  <dialog id="bookmarks-dialog" aria-labelledby="bookmarks-title">
+    <form method="dialog">
+      <h2 id="bookmarks-title">Import bookmarks</h2>
+      <p id="bookmarks-status"></p>
+      <progress id="bookmarks-progress" aria-labelledby="bookmarks-status"></progress>
+      <p class="unseen" id="bookmarks-done" role="status"></p>
+      <ul id="bookmarks" role="list" aria-label="Feeds found"></ul>
+      <p class="error" role="alert"></p>
+      <div class="buttons">
+        <button type="button" id="bookmarks-all">Select all</button>
+        <span class="spacer"></span>
+        <button type="button" data-close>Cancel</button>
+        <button class="primary">Subscribe</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="help-dialog" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard shortcuts</h2>

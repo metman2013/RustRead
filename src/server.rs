@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::db::Filter;
+use crate::opml::Subscription;
 use crate::users::{People, User};
 use crate::{feed, opml};
 
@@ -241,6 +242,8 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) -> std::io::Result<()> 
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
         .route("/feeds", get(list_feeds).post(add_feed))
+        .route("/feeds/find", post(find_feed))
+        .route("/feeds/import", post(import_feeds))
         .route("/feeds/{id}", patch(edit_feed).delete(delete_feed))
         .route("/items", get(list_items))
         .route("/items/{id}", get(get_item).patch(edit_item))
@@ -440,6 +443,19 @@ async fn add_feed(State(app): Shared, me: Me, Json(new): Json<NewFeed>) -> ApiRe
 }
 
 #[derive(Deserialize)]
+struct Site {
+    url: String,
+}
+
+/// Tells which feed an address leads to, without subscribing.
+async fn find_feed(State(app): Shared, _: Me, Json(site): Json<Site>) -> ApiResult {
+    let (url, title) = feed::find(&app.client, &site.url)
+        .await
+        .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    Ok(Json(json!({ "url": url, "title": title })))
+}
+
+#[derive(Deserialize)]
 struct FeedEdit {
     title: Option<String>,
     folder: Option<String>,
@@ -525,8 +541,18 @@ async fn export_opml(me: Me) -> ApiResult<impl IntoResponse> {
 async fn import_opml(me: Me, body: String) -> ApiResult {
     let subscriptions = opml::parse(&body)
         .map_err(|e| ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    add_all(&me, &subscriptions)
+}
+
+/// The same for feeds that were found before.
+async fn import_feeds(me: Me, Json(mut feeds): Json<Vec<Subscription>>) -> ApiResult {
+    feeds.retain(|f| opml::is_web_address(&f.url));
+    add_all(&me, &feeds)
+}
+
+fn add_all(me: &User, subscriptions: &[Subscription]) -> ApiResult {
     let mut added = 0;
-    for s in &subscriptions {
+    for s in subscriptions {
         let (_, new) = me.db.add_feed(&s.url, &s.title, s.folder.as_deref())?;
         added += usize::from(new);
     }

@@ -285,6 +285,31 @@ async fn failures_are_reported_and_edits_persist() {
 }
 
 #[tokio::test]
+async fn found_feeds_are_only_followed_when_chosen() {
+    let site = Site::start(2).await;
+    let reader = Reader::start().await;
+    let found = reader
+        .ok(Method::POST, "feeds/find", json!({ "url": site.url }))
+        .await;
+    let url = format!("{}/my-feed", site.url);
+    assert_eq!(found, json!({ "url": url, "title": "Blog" }));
+    assert_eq!(reader.get("feeds").await["feeds"], json!([]));
+    let missing = json!({ "url": format!("{}/nope", site.url) });
+    let (status, _) = reader.call(Method::POST, "feeds/find", missing).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let chosen = json!([
+        { "url": url, "title": "Blog", "folder": "News" },
+        { "url": "javascript:alert(1)", "title": "Bad", "folder": null },
+    ]);
+    let result = reader.ok(Method::POST, "feeds/import", chosen).await;
+    assert_eq!(result, json!({ "added": 1, "existing": 0 }));
+    reader.ok(Method::POST, "refresh", Value::Null).await;
+    assert_eq!(reader.get("feeds").await["feeds"][0]["folder"], "News");
+    assert_eq!(reader.unread().await, 2);
+}
+
+#[tokio::test]
 async fn unsubscribing_removes_items() {
     let site = Site::start(2).await;
     let reader = Reader::start().await;

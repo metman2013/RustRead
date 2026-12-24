@@ -158,8 +158,15 @@ dialog::backdrop { background: #0006; }
 dialog h2 { margin: 0 0 14px; font-size: 17px; }
 dialog label { display: block; margin-bottom: 12px; color: var(--muted); }
 dialog input:not([type=checkbox]) { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; color: var(--text); }
-dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .error { color: var(--danger); margin: 0; }
+#bookmarks { list-style: none; margin: 12px 0; padding: 0; max-height: 45dvh; overflow-y: auto; }
+#bookmarks label { padding: 5px 4px; margin: 0; align-items: flex-start; }
+#bookmarks input { flex: none; }
+#bookmarks span { min-width: 0; overflow-wrap: anywhere; }
+#bookmarks small { display: block; color: var(--muted); font-size: 12.5px; }
+#bookmarks-status { margin: 0 0 8px; }
+#bookmarks-progress { width: 100%; accent-color: var(--accent); }
 dialog .check { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--button); }
 [aria-invalid=true] { border-color: var(--danger); }
