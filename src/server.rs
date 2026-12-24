@@ -179,7 +179,9 @@ fn reader_page(user: &User) -> ApiResult<Response> {
         _ => "auto",
     };
     Ok(page(
-        include_str!("../web/index.html").replace("{theme}", theme),
+        include_str!("../web/index.html")
+            .replace("{theme}", theme)
+            .replace("{build}", crate::BUILD),
     ))
 }
 

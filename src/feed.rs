@@ -49,7 +49,7 @@ pub fn client() -> Result<Client> {
             .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
     );
     Ok(builder
-        .user_agent(concat!("RustRead/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("RustRead/{}", crate::BUILD))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()?)

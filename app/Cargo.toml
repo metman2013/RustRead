@@ -1,6 +1,6 @@
 [package]
 name = "rustread-app"
-version = "0.3.0"
+version = "0.0.0" # not used; see build-number.js
 edition = "2024"
 
 # Apart from the server, whose build should not depend on any of this.
@@ -11,11 +11,11 @@ name = "rustread_app"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 rustread = { path = ".." }
-tauri = "2"
+tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 anyhow = "1"
 reqwest = "0.13"

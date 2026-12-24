@@ -1,6 +1,6 @@
 [package]
 name = "rustread"
-version = "0.3.0"
+version = "0.0.0" # not used; builds are numbered, see release.yml
 edition = "2024"
 
 [dependencies]

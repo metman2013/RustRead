@@ -159,7 +159,10 @@ cargo clippy --all-targets
 
 ### Releasing
 
-Set the new version in `Cargo.toml` and `app/Cargo.toml` and merge that into
-`main`. A version without a tag is then tagged and published by itself: the
-container image and a release with the apps. The Android app is signed with the key in the secret `ANDROID_SIGNING_KEY`, described
-in `app/android/sign.sh`; losing it means everyone has to reinstall the app.
+Every change on `main` is tested and published as the next build: the container
+image and a release with the apps. There are no versions to choose. The bottom of
+the sidebar shows which build is running.
+
+The Android app is only included if there is a secret `ANDROID_SIGNING_KEY`,
+described in `app/android/sign.sh`; losing it means everyone has to reinstall the
+app.

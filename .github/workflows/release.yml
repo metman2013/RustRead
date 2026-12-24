@@ -1,68 +1,70 @@
-# When main gets a version that has no tag yet, this creates the tag and publishes
-# the container image and a release with the apps. Pushing a tag such as v0.1.0
-# does the same. Parts that failed can be run again without redoing the rest.
+# Every change on main is published as the next build: the container image, and a
+# release with the apps. Parts that failed can be run again without redoing the
+# rest.
+#
+# Builds are numbered by the runs of this workflow. Renaming this file would start
+# over at 1, and Android refuses to install a lower number over a higher one.
 name: Release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
 permissions:
   contents: read
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
   IMAGE: ghcr.io/metman2013/rustread
+  RUSTREAD_BUILD: ${{ github.run_number }}
   RUSTREAD_DEFAULT_SERVER: ${{ vars.RUSTREAD_DEFAULT_SERVER }}
 jobs:
-  version:
+  test:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      publish: ${{ steps.version.outputs.publish }}
+      android: ${{ steps.key.outputs.present }}
     steps:
-      - uses: actions/checkout@v4
-      - id: version
-        run: sh .github/release-version.sh >> "$GITHUB_OUTPUT"
-
-  test:
-    needs: version
-    if: needs.version.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    steps:
+      - id: key
+        env:
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+        run: |
+          if [ -n "$ANDROID_SIGNING_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Without the secret ANDROID_SIGNING_KEY there is no Android app"
+          fi
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
 
   release:
-    needs: [version, test]
+    needs: test
     permissions:
       contents: write
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.version.outputs.version }}
+      ANDROID: ${{ needs.test.outputs.android }}
     steps:
       - name: Create the release
         run: |
+          android=
+          if [ "$ANDROID" = true ]; then android=$'\n| Android | `.apk` |'; fi
           cat > notes.md <<END
-          **Server:** \`$IMAGE:$VERSION\`, for ordinary (amd64) and ARM (arm64) machines. See [how to host it](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#host-it-with-docker).
+          **Server:** \`$IMAGE:$RUSTREAD_BUILD\`, for ordinary (amd64) and ARM (arm64) machines. See [how to host it](https://github.com/$GITHUB_REPOSITORY/blob/build-$RUSTREAD_BUILD/README.md#host-it-with-docker).
 
           **Apps:** connect to your server, or run a reader of their own.
 
           | System | File |
-          | --- | --- |
-          | Android | \`.apk\` |
+          | --- | --- |$android
           | Windows | \`-setup.exe\` |
           | macOS (Apple silicon) | \`.dmg\` |
           | Linux | \`.AppImage\` or \`.deb\` |
 
           The apps are not registered with Microsoft, Apple or Google, so systems warn before installing them.
           END
-          gh release view "v$VERSION" || gh release create "v$VERSION" --target "$GITHUB_SHA" --title "RustRead $VERSION" --notes-file notes.md
+          gh release view "build-$RUSTREAD_BUILD" ||
+            gh release create "build-$RUSTREAD_BUILD" --latest --target "$GITHUB_SHA" --title "Build $RUSTREAD_BUILD" --notes-file notes.md
 
   image:
-    needs: [version, test]
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
+    needs: test
     permissions:
       contents: read
       packages: write
@@ -75,28 +77,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
-      - run: docker run --rm "$IMAGE:$VERSION-${{ matrix.arch }}" --version
+      - run: docker build --build-arg RUSTREAD_BUILD -t "$IMAGE:$RUSTREAD_BUILD-${{ matrix.arch }}" .
+      - run: docker run --rm "$IMAGE:$RUSTREAD_BUILD-${{ matrix.arch }}" --version
       - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
+      - run: docker push "$IMAGE:$RUSTREAD_BUILD-${{ matrix.arch }}"
 
   image-tags:
-    needs: [version, image]
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
+    needs: [release, image]
     permissions:
+      contents: read
       packages: write
     runs-on: ubuntu-latest
     steps:
       - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - run: |
-          version="$IMAGE:$VERSION"
-          docker buildx imagetools create -t "$version" -t "$IMAGE:latest" "$version-amd64" "$version-arm64"
+          build="$IMAGE:$RUSTREAD_BUILD"
+          tags=(-t "$build")
+          # A later build may have been faster, or this one is being run again.
+          if [ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "build-$RUSTREAD_BUILD" ]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$build-amd64" "$build-arm64"
 
   desktop:
-    needs: [version, release]
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
+    needs: release
     permissions:
       contents: write
     strategy:
@@ -114,13 +118,20 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev patchelf
       - run: npm ci
-      - run: npm run tauri -- build --ci -- --locked
+      - run: node build-number.js
+      - run: npm run tauri -- build --ci --config build-number.json -- --locked
       - run: |
           shopt -s nullglob
-          gh release upload "v$VERSION" --clobber target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}
+          mkdir upload
+          for file in target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}; do
+            name=$(basename "$file")
+            cp "$file" "upload/${name/_1.0.$RUSTREAD_BUILD/_build-$RUSTREAD_BUILD}"
+          done
+          gh release upload "build-$RUSTREAD_BUILD" --clobber upload/*
 
   android:
-    needs: [version, release]
+    needs: [test, release]
+    if: needs.test.outputs.android == 'true'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -128,12 +139,8 @@ jobs:
       run:
         working-directory: app
     env:
-      VERSION: ${{ needs.version.outputs.version }}
       ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
     steps:
-      - name: Check for the signing key
-        working-directory: .
-        run: test -n "$ANDROID_SIGNING_KEY" || { echo "::error::Add the secret ANDROID_SIGNING_KEY, then run this job again"; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
@@ -146,9 +153,10 @@ jobs:
           ANDROID_SIGNING_KEY: "" # no build tool needs to see it
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          node build-number.js
           sh android/prepare.sh
-          npm run tauri -- android build --ci --apk --target aarch64
+          npm run tauri -- android build --ci --config build-number.json --apk --target aarch64
       - run: |
-          apk="$RUNNER_TEMP/RustRead_${VERSION}_android.apk"
+          apk="$RUNNER_TEMP/RustRead_build-${RUSTREAD_BUILD}_android.apk"
           sh android/sign.sh "$apk"
-          gh release upload "v$VERSION" --clobber "$apk"
+          gh release upload "build-$RUSTREAD_BUILD" --clobber "$apk"

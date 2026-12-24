@@ -413,6 +413,8 @@ async fn people_have_separate_pages() {
         page.contains(&format!("data-theme=\"{theme}\""))
     };
     assert!(shows("/Alex/", "light").await && shows("/Sam/", "auto").await);
+    let page = get("/Sam/").await.text().await.unwrap();
+    assert!(page.contains(&format!("Build {}<", rustread::BUILD)));
     let odd = json!({ "theme": "\"><script>" });
     let odd = call(Method::PATCH, "/Alex/api/settings", odd).await;
     assert_eq!(odd.status(), 422);
