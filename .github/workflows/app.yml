@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +37,6 @@ jobs:
           path: |
             app/target/release/bundle/deb/*.deb
             app/target/release/bundle/appimage/*.AppImage
-            app/target/release/bundle/dmg/*.dmg
             app/target/release/bundle/nsis/*.exe
 
   android:

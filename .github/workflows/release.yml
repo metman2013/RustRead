@@ -55,10 +55,9 @@ jobs:
           | System | File |
           | --- | --- |$android
           | Windows | \`-setup.exe\` |
-          | macOS (Apple silicon) | \`.dmg\` |
           | Linux | \`.AppImage\` or \`.deb\` |
 
-          The apps are not registered with Microsoft, Apple or Google, so systems warn before installing them.
+          The apps are not registered with Microsoft or Google, so systems warn before installing them.
           END
           gh release view "build-$RUSTREAD_BUILD" ||
             gh release create "build-$RUSTREAD_BUILD" --latest --target "$GITHUB_SHA" --title "Build $RUSTREAD_BUILD" --notes-file notes.md
@@ -106,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -123,7 +122,7 @@ jobs:
       - run: |
           shopt -s nullglob
           mkdir upload
-          for file in target/release/bundle/{deb/*.deb,appimage/*.AppImage,dmg/*.dmg,nsis/*.exe}; do
+          for file in target/release/bundle/{deb/*.deb,appimage/*.AppImage,nsis/*.exe}; do
             name=$(basename "$file")
             cp "$file" "upload/${name/_1.0.$RUSTREAD_BUILD/_build-$RUSTREAD_BUILD}"
           done

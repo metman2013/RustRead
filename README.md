@@ -1,7 +1,7 @@
 # RustRead
 
 A clean, simple feed reader in the spirit of Google Reader. It is a single
-program you host with Docker, or run on your own computer (Linux, macOS or
+program you host with Docker, or run on your own computer (Linux or
 Windows), and read in your browser. Your feeds live in one SQLite file.
 
 - RSS, Atom and JSON Feed; just type a website's address and it finds the feed
@@ -115,7 +115,7 @@ address of your server, such as `rss.example.com` or `rss.example.com/Sam`, and
 from then on opens it directly. It can also run its own reader on the device,
 separate from the server. **Server** in the sidebar switches between the two.
 
-Download it for Linux, macOS, Windows and Android from the
+Download it for Linux, Windows and Android from the
 [releases](https://github.com/metman2013/RustRead/releases). To build it with your
 server filled in, set the repository variable `RUSTREAD_DEFAULT_SERVER` in the
 GitHub Actions settings; it ends up readable in the app.
