@@ -56,7 +56,10 @@ pub fn client() -> Result<Client> {
 }
 
 struct Page {
+    /// Never contains a login, so that links in the feed do not get it either.
     url: Url,
+    /// Where to download it again, with the login if one was needed.
+    address: Url,
     body: Vec<u8>,
     etag: Option<String>,
     last_modified: Option<String>,
@@ -85,7 +88,7 @@ async fn download(
         return Ok(None);
     }
     if !response.status().is_success() {
-        bail!("the server answered {}", response.status());
+        return Err(Refused(response.status()).into());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(describe)? {
@@ -98,18 +101,62 @@ async fn download(
         let value = response.headers().get(name)?;
         Some(value.to_str().ok()?.to_owned())
     };
+    let (asked, url) = (Url::parse(url)?, without_login(response.url()));
     Ok(Some(Page {
-        url: response.url().clone(),
+        address: with_login_of(&asked, url.clone()),
+        url,
         etag: text_header(header::ETAG),
         last_modified: text_header(header::LAST_MODIFIED),
         body,
     }))
 }
 
+#[derive(Debug)]
+struct Refused(StatusCode);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the server answered {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn without_login(url: &Url) -> Url {
+    let mut url = url.clone();
+    // These only fail for addresses that cannot have a login.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url
+}
+
+/// Adds the login in `from`, but never for another server.
+fn with_login_of(from: &Url, mut url: Url) -> Url {
+    if from.origin() == url.origin() {
+        let _ = url.set_username(from.username());
+        let _ = url.set_password(from.password());
+    }
+    url
+}
+
+/// An address as it may be shown.
+pub fn public_address(address: &str) -> String {
+    match Url::parse(address) {
+        Ok(url) if has_login(&url) => without_login(&url).into(),
+        _ => address.to_owned(),
+    }
+}
+
+pub fn has_login(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 /// Turns reqwest's terse errors into something worth showing to a person.
 fn describe(error: reqwest::Error) -> anyhow::Error {
     if error.is_timeout() {
         anyhow!("the server took too long to answer")
+    } else if mentions_certificate(&error) {
+        anyhow!("the server's certificate is not trusted")
     } else if error.is_connect() {
         anyhow!("could not connect to the server")
     } else if error.is_redirect() {
@@ -117,6 +164,11 @@ fn describe(error: reqwest::Error) -> anyhow::Error {
     } else {
         anyhow!("the download failed: {}", error.without_url())
     }
+}
+
+fn mentions_certificate(error: &reqwest::Error) -> bool {
+    std::iter::successors(Some(error as &dyn std::error::Error), |e| e.source())
+        .any(|e| e.to_string().to_ascii_lowercase().contains("certificate"))
 }
 
 fn now() -> i64 {
@@ -251,9 +303,11 @@ fn html_to_text(html: &str) -> String {
 
 /// Titles are shown as text. Entities are always decoded because feeds often
 /// escape them twice, but tags are only markup if the feed says it is HTML:
-/// a plain title may well be about `Vec<T>`.
+/// a plain title may well be about `Vec<T>`. Gitea puts links into its titles
+/// without saying so.
 fn plain_text(text: &Text) -> String {
-    let html = if text.content_type.subty().as_str() == "plain" {
+    let has_link = text.content.contains("<a href=") && text.content.contains("</a>");
+    let html = if text.content_type.subty().as_str() == "plain" && !has_link {
         text.content.replace('<', "&lt;")
     } else {
         text.content.clone()
@@ -329,21 +383,42 @@ fn webtoon_feed(url: &Url) -> Option<Url> {
 
 /// Finds a feed given its address or that of the website it belongs to.
 async fn discover(client: &Client, input: &str) -> Result<(Page, ParsedFeed)> {
-    let page = download(client, &normalize(input)?, None, None)
-        .await?
-        .context("the server sent an empty answer")?;
+    let page = match first_page(client, input).await {
+        Err(error) if error.is::<Refused>() => bail!("{error}. {LOGIN_HINT}"),
+        other => other?,
+    };
     if let Ok(feed) = parse(&page.body, &page.url) {
         return Ok((page, feed));
     }
     let candidates = feed_candidates(&String::from_utf8_lossy(&page.body), &page.url);
     for url in candidates {
+        let url = with_login_of(&page.address, url);
         if let Ok(Some(page)) = download(client, url.as_str(), None, None).await
             && let Ok(feed) = parse(&page.body, &page.url)
         {
             return Ok((page, feed));
         }
     }
+    if page.url.path().contains("/login") && !input.contains("/login") {
+        bail!("the server asks for a login. {LOGIN_HINT}");
+    }
     bail!("no feed found at that address")
+}
+
+const LOGIN_HINT: &str = "If it is private, put a login in the address, such as \
+    https://name:token@example.com/feed.rss";
+
+async fn first_page(client: &Client, input: &str) -> Result<Page> {
+    let address = normalize(input)?;
+    let mut answer = download(client, &address, None, None).await;
+    // Servers at home often have no HTTPS. Never send a login that way unasked.
+    if answer.is_err() && !input.contains("://") && !has_login(&Url::parse(&address)?) {
+        let plain = address.replacen("https://", "http://", 1);
+        if let Ok(page) = download(client, &plain, None, None).await {
+            answer = Ok(page);
+        }
+    }
+    answer?.context("the server sent an empty answer")
 }
 
 /// The address and title of the feed at an address. Gives up after a while, as
@@ -352,8 +427,8 @@ pub async fn find(client: &Client, input: &str) -> Result<(String, String)> {
     let (page, feed) = tokio::time::timeout(FIND_TIMEOUT, discover(client, input))
         .await
         .context("the server took too long to answer")??;
-    let url = String::from(page.url);
-    Ok((url.clone(), feed.title.unwrap_or(url)))
+    let title = feed.title.unwrap_or_else(|| page.url.to_string());
+    Ok((page.address.into(), title))
 }
 
 /// Subscribes to a feed given its address or that of the website it belongs
@@ -366,7 +441,7 @@ pub async fn subscribe(
 ) -> Result<(i64, bool)> {
     let (page, feed) = discover(client, input).await?;
     let title = feed.title.as_deref().unwrap_or(page.url.as_str());
-    let (id, new) = db.add_feed(page.url.as_str(), title, folder)?;
+    let (id, new) = db.add_feed(page.address.as_str(), title, folder)?;
     db.store(
         id,
         &feed,
@@ -473,6 +548,29 @@ mod tests {
         );
         assert_eq!(feed.items[0].title, "Vec<T> isn’t & hard");
         assert_eq!(feed.items[1].title, "No title here");
+    }
+
+    #[test]
+    fn gitea_titles_lose_their_links() {
+        let feed = rss(
+            "<item><title>sam opened issue &lt;a href=&#34;http://git.example/1&#34;&gt;\
+             sam/pub#1&lt;/a&gt;</title></item>",
+        );
+        assert_eq!(feed.items[0].title, "sam opened issue sam/pub#1");
+    }
+
+    #[test]
+    fn logins_stay_with_their_server() {
+        let from = Url::parse("https://sam:secret@git.example/a.rss").unwrap();
+        let login = |url| with_login_of(&from, Url::parse(url).unwrap()).to_string();
+        assert_eq!(
+            login("https://git.example/b"),
+            "https://sam:secret@git.example/b"
+        );
+        for other in ["https://evil.example/", "http://git.example/"] {
+            assert_eq!(login(other), other);
+        }
+        assert_eq!(public_address(from.as_str()), "https://git.example/a.rss");
     }
 
     #[test]

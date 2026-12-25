@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse};
+use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::get;
 use reqwest::{Client, Method};
 use rustread::db::Db;
@@ -307,6 +307,72 @@ async fn found_feeds_are_only_followed_when_chosen() {
     reader.ok(Method::POST, "refresh", Value::Null).await;
     assert_eq!(reader.get("feeds").await["feeds"][0]["folder"], "News");
     assert_eq!(reader.unread().await, 2);
+}
+
+#[tokio::test]
+async fn private_feeds_keep_their_login() {
+    let private = move |headers: HeaderMap| async move {
+        // sam:token
+        if headers
+            .get("authorization")
+            .is_none_or(|h| h != "Basic c2FtOnRva2Vu")
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        "<rss version='2.0'><channel><title>Private</title><link>/</link><description/>\
+         <item><title>One</title><guid>1</guid><link>/1</link></item></channel></rss>"
+            .into_response()
+    };
+    let login = || async { Html("<form>Sign in</form>") };
+    let site = Router::new()
+        .route("/private.rss", get(private))
+        .route("/user/login", get(login))
+        .route("/hidden.rss", get(|| async { Redirect::to("/user/login") }));
+    let site = serve(site).await;
+    let host = site.strip_prefix("http://").unwrap();
+    let reader = Reader::start().await;
+    let subscribe = async |url: String| {
+        let (status, answer) = reader
+            .call(Method::POST, "feeds", json!({ "url": url }))
+            .await;
+        (status == StatusCode::OK, answer.to_string())
+    };
+
+    // Says what to do, whether the server pretends not to know it or asks.
+    for path in ["private.rss", "hidden.rss"] {
+        let (ok, answer) = subscribe(format!("{site}/{path}")).await;
+        assert!(!ok && answer.contains("name:token@"), "{answer}");
+    }
+    let address = format!("http://sam:token@{host}/private.rss");
+    assert!(subscribe(address.clone()).await.0);
+    let refreshed = reader.ok(Method::POST, "refresh", Value::Null).await;
+    assert_eq!(refreshed["failed_feeds"], 0);
+
+    // It is not shown, exported, or put into links.
+    let feeds = reader.get("feeds").await;
+    assert_eq!(feeds["feeds"][0]["url"], format!("{site}/private.rss"));
+    let items = reader.get("items").await;
+    assert_eq!(items["items"][0]["url"], format!("{site}/1"));
+    let export = client().get(format!("{}/api/opml", reader.url));
+    let export = export.send().await.unwrap().text().await.unwrap();
+    for shown in [feeds.to_string(), items.to_string(), export] {
+        assert!(!shown.contains("token"), "{shown}");
+    }
+
+    // A changed login replaces the old one.
+    assert!(!subscribe(address.replace("token", "wrong")).await.0);
+    let (_, again) = subscribe(address).await;
+    assert!(again.contains("\"added\":false"));
+}
+
+#[tokio::test]
+async fn servers_without_https_need_no_scheme() {
+    let site = Site::start(1).await;
+    let reader = Reader::start().await;
+    let host = site.url.strip_prefix("http://").unwrap();
+    let feed = json!({ "url": format!("{host}/my-feed") });
+    let added = reader.ok(Method::POST, "feeds", feed).await;
+    assert_eq!(added["added"], true);
 }
 
 #[tokio::test]
