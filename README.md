@@ -44,6 +44,14 @@ removed. Everyone has their own feeds at `/Sam/`, `/Alex/` and so on, but
 their feeds back when added again by the same name. If you started alone, **Share**
 at the top of the sidebar gives you a name and keeps your feeds.
 
+### Private feeds
+
+For a feed that needs a login, put it in the address when subscribing, such as
+`https://name:token@git.example.com/name/project.rss` for a private repository on
+Gitea. Use an access token that can only read, as it is stored in the database.
+RustRead sends it to that server only, and leaves it out of what it shows and
+exports. Subscribing again with another token replaces it.
+
 ### Updating
 
 Everything is kept in the `rustread-data` volume, so updating is safe:

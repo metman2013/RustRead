@@ -6,8 +6,9 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-use crate::feed::ParsedFeed;
+use crate::feed::{ParsedFeed, has_login, public_address};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -59,6 +60,7 @@ pub struct Db(Mutex<Connection>);
 #[derive(Debug, Clone, Serialize)]
 pub struct Feed {
     pub id: i64,
+    /// Without any login, which only [`Db::sources`] gives away.
     pub url: String,
     pub site_url: Option<String>,
     pub title: String,
@@ -141,7 +143,7 @@ pub type Cursor = (i64, i64);
 fn feed_from_row(row: &Row) -> rusqlite::Result<Feed> {
     Ok(Feed {
         id: row.get(0)?,
-        url: row.get(1)?,
+        url: public_address(&row.get::<_, String>(1)?),
         site_url: row.get(2)?,
         title: row.get(3)?,
         folder: row.get(4)?,
@@ -239,9 +241,23 @@ impl Db {
         Ok(feeds.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Adds a feed. Returns its id and whether it is new.
+    /// Adds a feed. Returns its id and whether it is new. One that exists takes
+    /// over the login in the address, if any.
     pub fn add_feed(&self, url: &str, title: &str, folder: Option<&str>) -> Result<(i64, bool)> {
         let conn = self.conn();
+        let same = {
+            let mut stmt = conn.prepare_cached("SELECT id, url FROM feeds")?;
+            let known = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+            let known: Vec<(i64, String)> = known.collect::<rusqlite::Result<_>>()?;
+            let wanted = public_address(url);
+            known.into_iter().find(|(_, u)| public_address(u) == wanted)
+        };
+        if let Some((id, _)) = same {
+            if Url::parse(url).is_ok_and(|url| has_login(&url)) {
+                conn.execute("UPDATE feeds SET url = ?2 WHERE id = ?1", params![id, url])?;
+            }
+            return Ok((id, false));
+        }
         let added = conn.execute(
             "INSERT INTO feeds (url, title, folder) VALUES (?1, ?2, ?3) ON CONFLICT (url) DO NOTHING",
             params![url, title, non_empty(folder)],

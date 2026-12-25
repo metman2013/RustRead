@@ -39,6 +39,7 @@ pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
     // Open outlines; `Some` for folders, `None` for feeds.
     let mut open: Vec<Option<String>> = Vec::new();
     let mut is_opml = false;
+    let mut is_feed = false;
     loop {
         let event = reader.read_event().context("not a valid OPML file")?;
         let (tag, has_children) = match &event {
@@ -55,6 +56,12 @@ pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
         };
         if tag.name().0.eq_ignore_ascii_case("opml") {
             is_opml = true;
+        }
+        if ["rss", "feed"]
+            .iter()
+            .any(|n| tag.name().0.eq_ignore_ascii_case(n))
+        {
+            is_feed = true;
         }
         if !tag.name().0.eq_ignore_ascii_case("outline") {
             continue;
@@ -75,6 +82,9 @@ pub fn parse(xml: &str) -> Result<Vec<Subscription>> {
         }
     }
     if !is_opml {
+        if is_feed {
+            bail!("that file is a feed itself; choose Subscribe and paste its address instead");
+        }
         bail!("that is neither an OPML file nor bookmarks exported by a browser");
     }
     Ok(feeds)
