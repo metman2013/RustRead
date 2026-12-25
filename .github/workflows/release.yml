@@ -24,12 +24,13 @@ jobs:
     steps:
       - id: key
         env:
-          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_SIGNING_KEY" ]; then
+          if [ -n "$KEYSTORE" ] && [ -n "$PASSWORD" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Without the secret ANDROID_SIGNING_KEY there is no Android app"
+            echo "::notice::Without the secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD there is no Android app"
           fi
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
@@ -137,8 +138,6 @@ jobs:
     defaults:
       run:
         working-directory: app
-    env:
-      ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -148,14 +147,16 @@ jobs:
       - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android
       - run: npm ci
       - name: Build
-        env:
-          ANDROID_SIGNING_KEY: "" # no build tool needs to see it
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           node build-number.js
           sh android/prepare.sh
           npm run tauri -- android build --ci --config build-number.json --apk --target aarch64
-      - run: |
+      - name: Sign and publish
+        env: # only here, as no build tool needs to see them
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
           apk="$RUNNER_TEMP/RustRead_build-${RUSTREAD_BUILD}_android.apk"
           sh android/sign.sh "$apk"
           gh release upload "build-$RUSTREAD_BUILD" --clobber "$apk"

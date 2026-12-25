@@ -115,7 +115,10 @@ function renderNav() {
   const total = list => list.reduce((sum, f) => sum + f.unread, 0);
   const entry = (...parts) => el('li', {}, ...parts);
   const list = (...entries) => el('ul', { role: 'list' }, ...entries);
-  const feedEntry = f => entry(navButton(f.title, { feed: f.id }, f.unread, {
+  const row = (name, target, ...rest) => el('div', { className: 'nav-row' },
+    navButton(name, target, ...rest),
+    el('button', { className: 'delete', 'aria-label': `Delete ${name}`, onclick: () => askToDelete(target) }, '✕'));
+  const feedEntry = f => entry(row(f.title, { feed: f.id }, f.unread, {
     failed: f.last_error,
     title: f.last_error ? `${f.title}\nUpdate failed: ${f.last_error}` : f.title,
   }));
@@ -126,7 +129,7 @@ function renderNav() {
   for (const name of folderNames()) {
     const inside = feeds.filter(f => f.folder === name);
     nodes.push(entry(
-      navButton(name, { folder: name }, total(inside), { className: 'folder' }),
+      row(name, { folder: name }, total(inside), { className: 'folder' }),
       list(...inside.map(feedEntry))));
   }
   const loose = feeds.filter(f => !f.folder).map(feedEntry);
@@ -141,6 +144,7 @@ function renderNav() {
   const feed = feeds.find(f => f.id === view.feed);
   $('heading').textContent = feed?.title ?? view.folder ?? (view.starred ? 'Starred' : 'All items');
   $('edit-feed').hidden = !feed;
+  $('delete-feed').hidden = !feed && !view.folder;
   $('feed-error').hidden = !feed?.last_error;
   $('feed-error').textContent = feed?.last_error ? `Last update failed: ${feed.last_error}` : '';
   $('show').hidden = Boolean(view.starred);
@@ -332,8 +336,10 @@ async function toggle(index) {
   if (openId !== item.id) return; // the user has moved on
 
   const body = el('div', { className: 'content' });
-  body.innerHTML = content; // sanitized by the server before it was stored
-  tidyContent(body);
+  const template = el('template'); // nothing in it loads before it is tidied
+  template.innerHTML = content; // sanitized by the server before it was stored
+  tidyContent(template.content);
+  body.append(template.content);
   // Episode feeds hold a few preview panels; the comic itself is read on WEBTOON.
   const comic = item.url?.startsWith('https://www.webtoons.com/');
   body.classList.toggle('comic', Boolean(comic));
@@ -366,9 +372,18 @@ function tidyContent(body) {
   const headings = [...body.querySelectorAll('h1, h2, h3, h4, h5, h6')];
   const top = Math.min(...headings.map(h => Number(h.localName[1])));
   for (const h of headings) h.setAttribute('aria-level', Math.min(6, Number(h.localName[1]) - top + 4));
+  // Firefox blocks these as trackers, so the server passes them on.
+  for (const image of body.querySelectorAll('img[src^="https://swebtoon-phinf.pstatic.net/"]')) {
+    image.setAttribute('src', 'api/webtoon-image?url=' + encodeURIComponent(image.getAttribute('src')));
+  }
   // Without a description, screen readers would spell out the address.
   for (const image of body.querySelectorAll('img:not([alt])')) {
-    image.alt = image.width === 1 ? '' : 'Image without a description';
+    if (image.getAttribute('width') === '1') {
+      image.alt = '';
+      continue;
+    }
+    image.alt = 'Image without a description';
+    image.onerror = () => { image.alt = 'This image could not be loaded'; };
   }
 }
 
@@ -448,8 +463,6 @@ function editFeed() {
   const feed = feeds.find(f => f.id === view.feed);
   if (!feed) return;
   showDialog('edit-dialog');
-  delete $('unsubscribe').dataset.sure;
-  $('unsubscribe').textContent = 'Unsubscribe';
   const form = $('edit-dialog').querySelector('form');
   form.elements.title.value = feed.title;
   form.elements.folder.value = feed.folder || '';
@@ -465,28 +478,27 @@ onSubmit('edit-dialog', async values => {
   await loadItems();
 });
 
-// Asks on the button itself, as confirm() does not work everywhere in the app.
-$('unsubscribe').onclick = event => run(async () => {
-  const message = $('edit-dialog').querySelector('.error');
-  if (!$('unsubscribe').dataset.sure) {
-    $('unsubscribe').dataset.sure = 'yes';
-    $('unsubscribe').textContent = 'Delete feed and items?';
-    message.textContent = 'This cannot be undone. Press the button again to delete.';
-    return;
-  }
-  const feed = feeds.find(f => f.id === view.feed);
-  try {
-    await api('DELETE', 'feeds/' + feed.id);
-  } catch (error) {
-    message.textContent = error.message; // a toast would be behind the dialog
-    return;
-  }
-  $('edit-dialog').close();
-  view = {};
-  $('heading').focus(); // the button that opened this goes away
+let doomed = [];
+/** Asks before deleting what `target` shows: one feed or a whole folder. */
+function askToDelete({ feed, folder }) {
+  doomed = feeds.filter(f => (folder ? f.folder === folder : f.id === feed));
+  if (!doomed.length) return;
+  showDialog('delete-dialog');
+  const several = doomed.length > 1;
+  $('delete-title').textContent = folder ? 'Delete this folder?' : 'Delete this feed?';
+  $('delete-text').textContent = folder
+    ? `“${folder}” has ${doomed.length} ${several ? 'feeds' : 'feed'} in it. ${several ? 'They' : 'It'} and all items, starred ones too, will be gone for good.`
+    : `“${doomed[0].title}” and all its items, starred ones too, will be gone for good.`;
+  $('delete-names').hidden = !folder;
+  $('delete-names').replaceChildren(...(folder ? doomed : []).map(f => el('li', {}, f.title)));
+  $('delete-dialog').querySelector('.primary').textContent = several ? `Delete ${doomed.length} feeds` : 'Delete';
+}
+
+onSubmit('delete-dialog', async () => {
+  await api('POST', 'feeds/delete', { ids: doomed.map(f => f.id) });
   await loadFeeds();
   await loadItems();
-}, event.currentTarget);
+});
 
 $('opml-file').onchange = event => run(async () => {
   const [file] = event.target.files;
@@ -623,6 +635,7 @@ $('subscribe').onclick = () => showDialog('subscribe-dialog');
 $('help').onclick = () => showDialog('help-dialog');
 $('import').onclick = () => $('opml-file').click();
 $('edit-feed').onclick = editFeed;
+$('delete-feed').onclick = () => askToDelete(view);
 $('mark-all').onclick = markAll;
 $('refresh').onclick = refresh;
 
@@ -681,6 +694,20 @@ $('theme').onchange = () => run(async () => {
     throw error;
   }
 });
+
+// Browsers that can install this page as an app say so with this event.
+let installer;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installer = event;
+  $('install').hidden = false;
+});
+window.addEventListener('appinstalled', () => { $('install').hidden = true; });
+$('install').onclick = () => {
+  // It can only be used once; the browser sends another if it is turned down.
+  $('install').hidden = true;
+  installer.prompt();
+};
 
 let searchTimer;
 $('search').oninput = () => {

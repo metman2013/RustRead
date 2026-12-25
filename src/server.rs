@@ -154,7 +154,7 @@ fn found(found: bool) -> ApiResult {
     }
 }
 
-fn asset(kind: &'static str, body: &'static str) -> Response {
+fn asset(kind: &'static str, body: impl IntoResponse) -> Response {
     let headers = [
         (header::CONTENT_TYPE, kind),
         (header::CACHE_CONTROL, "no-cache"),
@@ -218,11 +218,13 @@ async fn share_page(State(app): Shared) -> Response {
 }
 
 /// Relative to the page it is linked from, so an installed app opens there.
-async fn manifest() -> Response {
-    asset(
-        "application/manifest+json",
-        include_str!("../web/manifest.json"),
-    )
+fn manifest(name: &str) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "application/manifest+json"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    let manifest = include_str!("../web/manifest.json").replace("{name}", name);
+    (headers, manifest).into_response()
 }
 
 fn people_page(users: &[Arc<User>]) -> Response {
@@ -246,9 +248,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/feeds", get(list_feeds).post(add_feed))
         .route("/feeds/find", post(find_feed))
         .route("/feeds/import", post(import_feeds))
+        .route("/feeds/delete", post(delete_feeds))
         .route("/feeds/{id}", patch(edit_feed).delete(delete_feed))
         .route("/items", get(list_items))
         .route("/items/{id}", get(get_item).patch(edit_item))
+        .route("/webtoon-image", get(webtoon_image))
         .route("/mark-read", post(mark_read))
         .route("/refresh", post(refresh))
         .route("/settings", patch(edit_settings))
@@ -286,6 +290,18 @@ pub fn router(app: Arc<App>) -> Router {
             get(async || asset("image/svg+xml", include_str!("../web/icon.svg"))),
         )
         .route(
+            "/icon-192.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-192.png"))),
+        )
+        .route(
+            "/icon-512.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-512.png"))),
+        )
+        .route(
+            "/icon-full.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-full.png"))),
+        )
+        .route(
             "/people.js",
             get(async || {
                 asset(
@@ -302,14 +318,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/people", get(share_page))
         .route("/api/people", post(add_person))
         .route("/api/people/{name}", delete(remove_person))
-        .route("/manifest.json", get(manifest))
+        .route("/manifest.json", get(async || manifest("RustRead")))
         .nest("/api", api.clone())
         .route(
             "/{user}",
             get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
         )
         .route("/{user}/", get(async |me: Me| reader_page(&me)))
-        .route("/{user}/manifest.json", get(manifest))
+        .route(
+            "/{user}/manifest.json",
+            // Names need no escaping; see `people_page`.
+            get(async |me: Me| manifest(&format!("RustRead {}", me.name))),
+        )
         .nest("/{user}/api", api);
     assets
         .merge(pages)
@@ -475,6 +495,15 @@ async fn delete_feed(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+struct FeedIds {
+    ids: Vec<i64>,
+}
+
+async fn delete_feeds(me: Me, Json(FeedIds { ids }): Json<FeedIds>) -> ApiResult {
+    Ok(Json(json!({ "deleted": me.db.delete_feeds(&ids)? })))
+}
+
+#[derive(Deserialize)]
 struct PageQuery {
     before_published: Option<i64>,
     before_id: Option<i64>,
@@ -500,6 +529,24 @@ async fn get_item(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
     match me.db.item_content(id)? {
         Some(content) => Ok(Json(json!({ "content": content }))),
         None => found(false),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    url: String,
+}
+
+async fn webtoon_image(State(app): Shared, _: Me, Query(image): Query<ImageQuery>) -> Response {
+    match feed::webtoon_image(&app.client, &image.url).await {
+        Ok((kind, data)) => {
+            let headers = [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "private, max-age=2592000, immutable"),
+            ];
+            (headers, data).into_response()
+        }
+        Err(error) => ApiError(StatusCode::BAD_GATEWAY, error.to_string()).into_response(),
     }
 }
 

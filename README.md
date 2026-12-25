@@ -44,6 +44,23 @@ removed. Everyone has their own feeds at `/Sam/`, `/Alex/` and so on, but
 their feeds back when added again by the same name. If you started alone, **Share**
 at the top of the sidebar gives you a name and keeps your feeds.
 
+### Install it like an app
+
+RustRead can be installed from the browser, with its own icon and window. Open
+your own page first, as that is where the app will start.
+
+- **Android, Windows and Linux** (Chrome or Edge): choose **Install app** at the
+  bottom of the sidebar, or in the browser's menu. This needs an `https://`
+  address; see [A proper address](#a-proper-address). `http://localhost` works too.
+- **iPhone and iPad**: in the Share menu, choose **Add to Home Screen**.
+
+It updates together with the server, and needs to reach it to work.
+
+### Deleting feeds
+
+Point at a feed or folder in the sidebar and press the **✕** beside it, or open it
+and choose **Delete** at the top. Deleting a folder deletes all feeds in it.
+
 ### Private feeds
 
 For a feed that needs a login, put it in the address when subscribing, such as
@@ -171,6 +188,13 @@ Every change on `main` is tested and published as the next build: the container
 image and a release with the apps. There are no versions to choose. The bottom of
 the sidebar shows which build is running.
 
-The Android app is only included if there is a secret `ANDROID_SIGNING_KEY`,
-described in `app/android/sign.sh`; losing it means everyone has to reinstall the
-app.
+The Android app is signed with a key of its own, made once with `keytool`, which
+comes with any Java JDK:
+
+```bash
+keytool -genkeypair -keystore rustread-release.jks -alias rustread -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=RustRead"
+```
+
+It is only included in builds if there are two repository secrets:
+`ANDROID_KEYSTORE_BASE64`, that file in base64, and `ANDROID_KEYSTORE_PASSWORD`.
+Keep the file and password safe: without them everyone has to reinstall the app.

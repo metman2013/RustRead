@@ -6,7 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <title>RustRead</title>
   <link rel="icon" href="/icon.svg">
-  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="/icon-full.png">
+  <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
   <script src="/native.js" defer></script>
@@ -21,6 +22,7 @@
       <button id="import">Import</button>
       <a href="api/opml" download="rustread.opml">Export</a>
       <button id="help">Shortcuts</button>
+      <button id="install" hidden>Install app</button>
       <label>Theme
         <select id="theme">
           <option value="auto">Like device</option>
@@ -39,6 +41,7 @@
       <button id="menu" aria-label="Show subscriptions" aria-expanded="false" aria-controls="sidebar">☰</button>
       <h1 id="heading" tabindex="-1"></h1>
       <button id="edit-feed" hidden>Edit</button>
+      <button id="delete-feed" class="danger" hidden>Delete</button>
       <span class="spacer"></span>
       <input type="search" id="search" placeholder="Search" aria-label="Search items">
       <select id="show" aria-label="Which items to show">
@@ -79,10 +82,21 @@
       <p class="address"></p>
       <p class="error" role="alert"></p>
       <div class="buttons">
-        <button type="button" id="unsubscribe" class="danger">Unsubscribe</button>
-        <span class="spacer"></span>
         <button type="button" data-close>Cancel</button>
         <button class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
+    <form method="dialog">
+      <h2 id="delete-title">Delete this feed?</h2>
+      <p id="delete-text"></p>
+      <ul id="delete-names" tabindex="0" aria-label="Feeds in it"></ul>
+      <p class="error" role="alert"></p>
+      <div class="buttons">
+        <button type="button" data-close>Cancel</button>
+        <button class="primary">Delete</button>
       </div>
     </form>
   </dialog>

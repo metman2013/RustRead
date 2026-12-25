@@ -193,6 +193,10 @@ try {
     await page.click('#nav button[title="Blog"]');
     await page.click('#edit-feed');
     await scan('edit');
+    await page.keyboard.press('Escape');
+    await page.click('#delete-feed');
+    await scan('delete');
+    await page.keyboard.press('Escape');
   });
 
   await everywhere(async (page, scan) => {
@@ -293,7 +297,7 @@ try {
     await page.waitForSelector('#bookmarks-dialog .error:has-text("at least one")');
     await page.check('#bookmarks li:has-text("Reading & more") input');
     await page.click('text=Subscribe to 1');
-    await page.waitForSelector('#nav li:has(> button[title="Reading & more"]) li');
+    await page.waitForSelector('#nav li:has(> div > button[title="Reading & more"]) li');
     const { feeds } = await api('GET', '/Sam/api/feeds');
     return same(feeds.map(f => f.url.split('/').pop()).sort().join(), 'feed1,feed2,feed4');
   });

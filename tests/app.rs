@@ -13,6 +13,7 @@ use rustread::server::{App, router};
 use rustread::users::{People, User};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use url::Url;
 
 async fn serve(router: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -390,6 +391,24 @@ async fn unsubscribing_removes_items() {
 }
 
 #[tokio::test]
+async fn several_feeds_can_be_deleted_at_once() {
+    let reader = Reader::start().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let site = Site::start(1).await;
+        let feed = json!({ "url": site.url });
+        ids.push(reader.ok(Method::POST, "feeds", feed).await["id"].clone());
+    }
+    let gone = json!({ "ids": [ids[0], ids[2], 999] });
+    let answer = reader.ok(Method::POST, "feeds/delete", gone).await;
+    assert_eq!(answer["deleted"], 2);
+    let left = reader.get("feeds").await;
+    assert_eq!(left["feeds"].as_array().unwrap().len(), 1);
+    assert_eq!(left["feeds"][0]["id"], ids[1]);
+    assert_eq!(reader.get("items").await["items"][0]["feed_id"], ids[1]);
+}
+
+#[tokio::test]
 async fn other_websites_are_kept_out() {
     let reader = Reader::start().await;
     let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status();
@@ -406,6 +425,28 @@ async fn other_websites_are_kept_out() {
     ] {
         let request = reader.client.get(&feeds).header("host", host);
         assert_eq!(status(request).await, expected, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn everyone_can_install_their_own_page() {
+    let reader = Reader::start().await;
+    let root = Url::parse(&reader.url).unwrap().join("/").unwrap();
+    let person = Url::parse(&format!("{}/", reader.url)).unwrap();
+    for page in [root, person] {
+        let get = async |address: &str| {
+            let address = page.join(address).unwrap();
+            client().get(address).send().await.unwrap()
+        };
+        let manifest: Value = get("manifest.json").await.json().await.unwrap();
+        assert_eq!(manifest["start_url"], "./");
+        let name = page.path().trim_matches('/');
+        assert_eq!(manifest["name"], format!("RustRead {name}").trim());
+        for icon in manifest["icons"].as_array().unwrap() {
+            let answer = get(icon["src"].as_str().unwrap()).await;
+            assert_eq!(answer.headers()["content-type"], "image/png");
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
     }
 }
 

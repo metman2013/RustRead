@@ -56,12 +56,19 @@ a { color: var(--accent); }
   border: 0; background: none; padding: 5px 9px;
 }
 #nav button:hover { background: var(--hover); }
+.nav-row { display: flex; align-items: center; }
+/* Out of the way, also for the keyboard, until its row is used or chosen. */
+#nav .delete { width: auto; padding: 5px 8px; color: var(--muted); visibility: hidden; }
+#nav .nav-row:is(:hover, :focus-within) .delete, #nav [aria-current] + .delete { visibility: visible; }
+#nav .delete:hover { color: var(--danger); }
+@media (hover: none) { #nav .delete { visibility: visible; } }
+#delete-names { max-height: 30vh; overflow-y: auto; margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 #nav button[aria-current] { background: var(--active); color: var(--accent); }
 #nav .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #nav .unread { font-weight: 600; }
 #nav .count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 #nav .warning { color: var(--danger); }
-#nav .folder { margin-top: 8px; }
+#nav li.folder, .nav-row:has(> .folder) { margin-top: 8px; }
 #nav ul ul button { padding-left: 24px; }
 #sidebar footer {
   display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 15px; border-top: 1px solid var(--line);
