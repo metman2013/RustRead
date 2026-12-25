@@ -171,6 +171,7 @@ Every change on `main` is tested and published as the next build: the container
 image and a release with the apps. There are no versions to choose. The bottom of
 the sidebar shows which build is running.
 
-The Android app is only included if there is a secret `ANDROID_SIGNING_KEY`,
-described in `app/android/sign.sh`; losing it means everyone has to reinstall the
-app.
+The Android app is only included if there are two repository secrets, the same as
+for RustDo: `ANDROID_KEYSTORE_BASE64`, the keystore file in base64, and
+`ANDROID_KEYSTORE_PASSWORD`. Losing the keystore means everyone has to reinstall
+the app.
