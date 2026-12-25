@@ -154,7 +154,7 @@ fn found(found: bool) -> ApiResult {
     }
 }
 
-fn asset(kind: &'static str, body: &'static str) -> Response {
+fn asset(kind: &'static str, body: impl IntoResponse) -> Response {
     let headers = [
         (header::CONTENT_TYPE, kind),
         (header::CACHE_CONTROL, "no-cache"),
@@ -218,11 +218,13 @@ async fn share_page(State(app): Shared) -> Response {
 }
 
 /// Relative to the page it is linked from, so an installed app opens there.
-async fn manifest() -> Response {
-    asset(
-        "application/manifest+json",
-        include_str!("../web/manifest.json"),
-    )
+fn manifest(name: &str) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "application/manifest+json"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    let manifest = include_str!("../web/manifest.json").replace("{name}", name);
+    (headers, manifest).into_response()
 }
 
 fn people_page(users: &[Arc<User>]) -> Response {
@@ -286,6 +288,18 @@ pub fn router(app: Arc<App>) -> Router {
             get(async || asset("image/svg+xml", include_str!("../web/icon.svg"))),
         )
         .route(
+            "/icon-192.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-192.png"))),
+        )
+        .route(
+            "/icon-512.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-512.png"))),
+        )
+        .route(
+            "/icon-full.png",
+            get(async || asset("image/png", include_bytes!("../web/icon-full.png"))),
+        )
+        .route(
             "/people.js",
             get(async || {
                 asset(
@@ -302,14 +316,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/people", get(share_page))
         .route("/api/people", post(add_person))
         .route("/api/people/{name}", delete(remove_person))
-        .route("/manifest.json", get(manifest))
+        .route("/manifest.json", get(async || manifest("RustRead")))
         .nest("/api", api.clone())
         .route(
             "/{user}",
             get(async |me: Me| Redirect::to(&format!("/{}/", me.name))),
         )
         .route("/{user}/", get(async |me: Me| reader_page(&me)))
-        .route("/{user}/manifest.json", get(manifest))
+        .route(
+            "/{user}/manifest.json",
+            // Names need no escaping; see `people_page`.
+            get(async |me: Me| manifest(&format!("RustRead {}", me.name))),
+        )
         .nest("/{user}/api", api);
     assets
         .merge(pages)

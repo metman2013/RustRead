@@ -6,7 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <title>RustRead</title>
   <link rel="icon" href="/icon.svg">
-  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="/icon-full.png">
+  <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
   <script src="/native.js" defer></script>
@@ -21,6 +22,7 @@
       <button id="import">Import</button>
       <a href="api/opml" download="rustread.opml">Export</a>
       <button id="help">Shortcuts</button>
+      <button id="install" hidden>Install app</button>
       <label>Theme
         <select id="theme">
           <option value="auto">Like device</option>

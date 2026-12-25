@@ -368,7 +368,12 @@ function tidyContent(body) {
   for (const h of headings) h.setAttribute('aria-level', Math.min(6, Number(h.localName[1]) - top + 4));
   // Without a description, screen readers would spell out the address.
   for (const image of body.querySelectorAll('img:not([alt])')) {
-    image.alt = image.width === 1 ? '' : 'Image without a description';
+    if (image.width === 1) {
+      image.alt = '';
+      continue;
+    }
+    image.alt = 'Image without a description';
+    image.onerror = () => { image.alt = 'This image could not be loaded'; };
   }
 }
 
@@ -681,6 +686,20 @@ $('theme').onchange = () => run(async () => {
     throw error;
   }
 });
+
+// Browsers that can install this page as an app say so with this event.
+let installer;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installer = event;
+  $('install').hidden = false;
+});
+window.addEventListener('appinstalled', () => { $('install').hidden = true; });
+$('install').onclick = () => {
+  // It can only be used once; the browser sends another if it is turned down.
+  $('install').hidden = true;
+  installer.prompt();
+};
 
 let searchTimer;
 $('search').oninput = () => {

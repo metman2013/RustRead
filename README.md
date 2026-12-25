@@ -44,6 +44,18 @@ removed. Everyone has their own feeds at `/Sam/`, `/Alex/` and so on, but
 their feeds back when added again by the same name. If you started alone, **Share**
 at the top of the sidebar gives you a name and keeps your feeds.
 
+### Install it like an app
+
+RustRead can be installed from the browser, with its own icon and window. Open
+your own page first, as that is where the app will start.
+
+- **Android, Windows and Linux** (Chrome or Edge): choose **Install app** at the
+  bottom of the sidebar, or in the browser's menu. This needs an `https://`
+  address; see [A proper address](#a-proper-address). `http://localhost` works too.
+- **iPhone and iPad**: in the Share menu, choose **Add to Home Screen**.
+
+It updates together with the server, and needs to reach it to work.
+
 ### Private feeds
 
 For a feed that needs a login, put it in the address when subscribing, such as
