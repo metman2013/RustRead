@@ -171,7 +171,13 @@ Every change on `main` is tested and published as the next build: the container
 image and a release with the apps. There are no versions to choose. The bottom of
 the sidebar shows which build is running.
 
-The Android app is only included if there are two repository secrets, the same as
-for RustDo: `ANDROID_KEYSTORE_BASE64`, the keystore file in base64, and
-`ANDROID_KEYSTORE_PASSWORD`. Losing the keystore means everyone has to reinstall
-the app.
+The Android app is signed with a key of its own, made once with `keytool`, which
+comes with any Java JDK:
+
+```bash
+keytool -genkeypair -keystore rustread-release.jks -alias rustread -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=RustRead"
+```
+
+It is only included in builds if there are two repository secrets:
+`ANDROID_KEYSTORE_BASE64`, that file in base64, and `ANDROID_KEYSTORE_PASSWORD`.
+Keep the file and password safe: without them everyone has to reinstall the app.
