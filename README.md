@@ -56,6 +56,11 @@ your own page first, as that is where the app will start.
 
 It updates together with the server, and needs to reach it to work.
 
+### Deleting feeds
+
+Point at a feed or folder in the sidebar and press the **✕** beside it, or open it
+and choose **Delete** at the top. Deleting a folder deletes all feeds in it.
+
 ### Private feeds
 
 For a feed that needs a login, put it in the address when subscribing, such as

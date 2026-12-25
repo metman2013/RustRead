@@ -248,9 +248,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/feeds", get(list_feeds).post(add_feed))
         .route("/feeds/find", post(find_feed))
         .route("/feeds/import", post(import_feeds))
+        .route("/feeds/delete", post(delete_feeds))
         .route("/feeds/{id}", patch(edit_feed).delete(delete_feed))
         .route("/items", get(list_items))
         .route("/items/{id}", get(get_item).patch(edit_item))
+        .route("/webtoon-image", get(webtoon_image))
         .route("/mark-read", post(mark_read))
         .route("/refresh", post(refresh))
         .route("/settings", patch(edit_settings))
@@ -493,6 +495,15 @@ async fn delete_feed(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+struct FeedIds {
+    ids: Vec<i64>,
+}
+
+async fn delete_feeds(me: Me, Json(FeedIds { ids }): Json<FeedIds>) -> ApiResult {
+    Ok(Json(json!({ "deleted": me.db.delete_feeds(&ids)? })))
+}
+
+#[derive(Deserialize)]
 struct PageQuery {
     before_published: Option<i64>,
     before_id: Option<i64>,
@@ -518,6 +529,24 @@ async fn get_item(me: Me, Path(Id { id }): Path<Id>) -> ApiResult {
     match me.db.item_content(id)? {
         Some(content) => Ok(Json(json!({ "content": content }))),
         None => found(false),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    url: String,
+}
+
+async fn webtoon_image(State(app): Shared, _: Me, Query(image): Query<ImageQuery>) -> Response {
+    match feed::webtoon_image(&app.client, &image.url).await {
+        Ok((kind, data)) => {
+            let headers = [
+                (header::CONTENT_TYPE, kind),
+                (header::CACHE_CONTROL, "private, max-age=2592000, immutable"),
+            ];
+            (headers, data).into_response()
+        }
+        Err(error) => ApiError(StatusCode::BAD_GATEWAY, error.to_string()).into_response(),
     }
 }
 

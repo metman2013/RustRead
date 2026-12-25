@@ -391,6 +391,24 @@ async fn unsubscribing_removes_items() {
 }
 
 #[tokio::test]
+async fn several_feeds_can_be_deleted_at_once() {
+    let reader = Reader::start().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let site = Site::start(1).await;
+        let feed = json!({ "url": site.url });
+        ids.push(reader.ok(Method::POST, "feeds", feed).await["id"].clone());
+    }
+    let gone = json!({ "ids": [ids[0], ids[2], 999] });
+    let answer = reader.ok(Method::POST, "feeds/delete", gone).await;
+    assert_eq!(answer["deleted"], 2);
+    let left = reader.get("feeds").await;
+    assert_eq!(left["feeds"].as_array().unwrap().len(), 1);
+    assert_eq!(left["feeds"][0]["id"], ids[1]);
+    assert_eq!(reader.get("items").await["items"][0]["feed_id"], ids[1]);
+}
+
+#[tokio::test]
 async fn other_websites_are_kept_out() {
     let reader = Reader::start().await;
     let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status();

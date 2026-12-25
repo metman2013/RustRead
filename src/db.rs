@@ -291,6 +291,18 @@ impl Db {
             == 1)
     }
 
+    /// Deletes all of these feeds that exist, or none if something goes wrong.
+    pub fn delete_feeds(&self, ids: &[i64]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut deleted = 0;
+        for id in ids {
+            deleted += tx.execute("DELETE FROM feeds WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     pub fn sources(&self) -> Result<Vec<FeedSource>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached("SELECT id, url, etag, last_modified FROM feeds")?;

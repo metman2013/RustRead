@@ -381,6 +381,43 @@ fn webtoon_feed(url: &Url) -> Option<Url> {
     Url::parse(&feed).ok()
 }
 
+/// The address of an image of a WEBTOON episode, and nothing else.
+fn webtoon_image_url(address: &str) -> Option<Url> {
+    let url = Url::parse(address).ok()?;
+    let host = "https://swebtoon-phinf.pstatic.net";
+    (url.origin().ascii_serialization() == host && !has_login(&url)).then_some(url)
+}
+
+/// Downloads an image of a WEBTOON episode, as Firefox takes their server for a
+/// tracker and does not load it from other websites. Returns its type and data.
+pub async fn webtoon_image(client: &Client, address: &str) -> Result<(&'static str, Vec<u8>)> {
+    let url = webtoon_image_url(address).context("that is not an image of a WEBTOON episode")?;
+    let page = download(client, url.as_str(), None, None).await?;
+    let page = page.context("the server sent an empty answer")?;
+    let kind = match page.body.as_slice() {
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
+        _ => bail!("the server did not send an image"),
+    };
+    Ok((kind, page.body))
+}
+
 /// Finds a feed given its address or that of the website it belongs to.
 async fn discover(client: &Client, input: &str) -> Result<(Page, ParsedFeed)> {
     let page = match first_page(client, input).await {
@@ -628,6 +665,21 @@ mod tests {
             "https://webtoons.com.evil.example/en/a/b/list?title_no=95",
         ] {
             assert_eq!(normalize(other).unwrap(), other);
+        }
+    }
+
+    #[test]
+    fn only_webtoon_images_are_passed_on() {
+        assert!(webtoon_image_url("https://swebtoon-phinf.pstatic.net/a/b.jpg?type=q90").is_some());
+        for other in [
+            "http://swebtoon-phinf.pstatic.net/a.jpg",
+            "https://swebtoon-phinf.pstatic.net:8443/a.jpg",
+            "https://swebtoon-phinf.pstatic.net@evil.example/a.jpg",
+            "https://swebtoon-phinf.pstatic.net.evil.example/a.jpg",
+            "http://127.0.0.1/a.jpg",
+            "a.jpg",
+        ] {
+            assert!(webtoon_image_url(other).is_none(), "{other}");
         }
     }
 
