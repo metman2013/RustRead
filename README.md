@@ -164,6 +164,23 @@ be skipped through.
 Every change is checked automatically, but that cannot find everything. Please
 [report](https://github.com/metman2013/RustRead/issues) what gets in your way.
 
+## Use it from other programs
+
+A dashboard or script can read what the page itself uses, for example
+`http://<your server>:7878/Sam/api/items?unread=true`:
+
+- **`api/items`** lists the newest items: `title`, `feed_title`, `url`, `published`
+  and so on. `image` is a picture from the item, or `null`. Narrow it down
+  with `unread=true`, `starred=true`, `feed=<id>`, `folder=<name>` or `q=<words>`.
+- **`api/feeds`** lists the feeds.
+- **`api/webtoon-image?url=<image>`** passes on images of WEBTOON, which browsers may
+  block on other websites. Add `?type=f218_218` to the image's address for a small
+  square one. Other images can be used directly.
+
+With a password, send it as HTTP Basic authentication with any user name, from the
+program's own server so that it never reaches the browser. If you read alone, leave
+out the name. These addresses may change between builds.
+
 ## Develop
 
 ```sh

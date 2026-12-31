@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_it
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::feed::{ParsedFeed, has_login, public_address};
+use crate::feed::{ParsedFeed, cover, has_login, public_address};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -87,6 +87,8 @@ pub struct ItemSummary {
     pub title: String,
     pub author: Option<String>,
     pub snippet: String,
+    /// The address of a picture in it.
+    pub image: Option<String>,
     pub published: i64,
     pub read: bool,
     pub starred: bool,
@@ -394,7 +396,8 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT i.id, i.feed_id, COALESCE(f.custom_title, f.title), i.url, i.title, i.author,
-                    substr(i.text, 1, 200), i.published, i.read, i.starred
+                    substr(i.text, 1, 200), i.published, i.read, i.starred,
+                    i.content
              FROM items i JOIN feeds f ON f.id = i.feed_id
              WHERE {clause} ORDER BY i.published DESC, i.id DESC LIMIT ?"
         ))?;
@@ -407,6 +410,7 @@ impl Db {
                 title: r.get(4)?,
                 author: r.get(5)?,
                 snippet: r.get(6)?,
+                image: cover(r.get_ref(10)?.as_str()?),
                 published: r.get(7)?,
                 read: r.get(8)?,
                 starred: r.get(9)?,

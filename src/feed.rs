@@ -301,6 +301,35 @@ fn html_to_text(html: &str) -> String {
         .join(" ")
 }
 
+/// The address of the picture that stands for an item with this sanitized HTML:
+/// the first one, except that episodes on WEBTOON tend to start with a title card
+/// that is always the same.
+pub fn cover(html: &str) -> Option<String> {
+    let mut pictures = pictures(html);
+    let first = pictures.next()?;
+    let second = webtoon_image_url(&first).and_then(|_| pictures.next());
+    Some(second.unwrap_or(first))
+}
+
+/// The addresses of all pictures but tiny ones, which are smileys or count readers.
+fn pictures(html: &str) -> impl Iterator<Item = String> {
+    /// No image tag is longer, so that the rest need not be parsed.
+    const LONGEST: usize = 4096;
+    let selector = Selector::parse("img").unwrap();
+    html.match_indices("<img ").filter_map(move |(start, _)| {
+        let end = html.floor_char_boundary(start + LONGEST);
+        let tag = Html::parse_fragment(&html[start..end]);
+        let image = tag.select(&selector).next()?.value();
+        let tiny = |name| {
+            let size = image.attr(name).and_then(|size| size.parse().ok());
+            size.is_some_and(|size: u32| size < 32)
+        };
+        let address = image.attr("src")?;
+        (address.starts_with("http") && !tiny("width") && !tiny("height"))
+            .then(|| address.to_owned())
+    })
+}
+
 /// Titles are shown as text. Entities are always decoded because feeds often
 /// escape them twice, but tags are only markup if the feed says it is HTML:
 /// a plain title may well be about `Vec<T>`. Gitea puts links into its titles
@@ -666,6 +695,27 @@ mod tests {
         ] {
             assert_eq!(normalize(other).unwrap(), other);
         }
+    }
+
+    #[test]
+    fn one_picture_is_the_cover() {
+        let cover = |html: &str| cover(&sanitize(html, &base()));
+        let pixel = "<img src=\"https://t.example/p.gif\" width=1 height=1>";
+        assert_eq!(cover(&format!("<p>é</p>{pixel}")), None);
+        assert_eq!(cover("<p>&lt;img src=x&gt;</p>"), None);
+        assert_eq!(
+            cover(&format!(
+                "{pixel}<p><img alt=\"a > b\" src=\"/a.png?x=1&amp;y=2\"></p><img src=b>"
+            )),
+            Some(base().join("/a.png?x=1&y=2").unwrap().into())
+        );
+        let long = format!("<img src=\"/a.png\">{}", "é".repeat(5000));
+        assert!(cover(&long).is_some());
+        let panel = |n| format!("https://swebtoon-phinf.pstatic.net/{n}.jpg");
+        let (one, two) = (panel(1), panel(2));
+        let episode = format!("<img src=\"{one}\"><img src=\"{two}\">");
+        assert_eq!(cover(&episode), Some(two));
+        assert_eq!(cover(&format!("<img src=\"{one}\">")), Some(one));
     }
 
     #[test]

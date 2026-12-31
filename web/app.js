@@ -255,7 +255,8 @@ function renderItem(item, index) {
       el('h2', {}, el('button', { className: 'open', 'aria-expanded': 'false' },
         el('span', { className: 'unseen state' }), item.title)),
       el('span', { className: 'snippet' }, item.snippet ? ' – ' + item.snippet : '')),
-    el('time', { dateTime: new Date(item.published * 1000).toISOString() }, formatDate(item.published)));
+    el('time', { dateTime: new Date(item.published * 1000).toISOString() }, formatDate(item.published)),
+    ...(item.image ? [cover(item)] : []));
   const node = el('div', { className: 'item' }, row);
   node.addEventListener('focusin', () => highlight(index));
   updateItem(node, item);
@@ -366,6 +367,19 @@ async function toggle(index) {
   if (!item.read) await setItem(index, { read: true });
 }
 
+const webtoonImages = 'https://swebtoon-phinf.pstatic.net/';
+const relayed = address => 'api/webtoon-image?url=' + encodeURIComponent(address);
+
+/** The picture beside an item in the list. It adds nothing for screen readers. */
+function cover({ image }) {
+  // Their server can make them smaller; the panels themselves are huge.
+  const src = image.startsWith(webtoonImages) ? relayed(image.split('?')[0] + '?type=f218_218') : image;
+  const node = el('img', { className: 'cover', alt: '', loading: 'lazy' });
+  node.onerror = () => node.remove();
+  node.src = src; // after `loading`, or it would load at once
+  return node;
+}
+
 /** Makes up for what feeds leave out. */
 function tidyContent(body) {
   // Their headings belong below that of the article.
@@ -373,8 +387,8 @@ function tidyContent(body) {
   const top = Math.min(...headings.map(h => Number(h.localName[1])));
   for (const h of headings) h.setAttribute('aria-level', Math.min(6, Number(h.localName[1]) - top + 4));
   // Firefox blocks these as trackers, so the server passes them on.
-  for (const image of body.querySelectorAll('img[src^="https://swebtoon-phinf.pstatic.net/"]')) {
-    image.setAttribute('src', 'api/webtoon-image?url=' + encodeURIComponent(image.getAttribute('src')));
+  for (const image of body.querySelectorAll(`img[src^="${webtoonImages}"]`)) {
+    image.setAttribute('src', relayed(image.getAttribute('src')));
   }
   // Without a description, screen readers would spell out the address.
   for (const image of body.querySelectorAll('img:not([alt])')) {
