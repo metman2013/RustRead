@@ -303,12 +303,41 @@ fn html_to_text(html: &str) -> String {
 
 /// The address of the picture that stands for an item with this sanitized HTML:
 /// the first one, except that episodes on WEBTOON tend to start with a title card
-/// that is always the same.
-pub fn cover(html: &str) -> Option<String> {
-    let mut pictures = pictures(html);
-    let first = pictures.next()?;
-    let second = webtoon_image_url(&first).and_then(|_| pictures.next());
-    Some(second.unwrap_or(first))
+/// that is always the same. Theirs may also be blank, see [`check_panels`].
+pub fn cover(html: &str, blank: impl Fn(&str) -> bool) -> Option<String> {
+    let first = pictures(html).next()?;
+    if webtoon_image_url(&first).is_none() {
+        return Some(first);
+    }
+    let mut panels: Vec<_> = pictures(html).take(2).collect();
+    panels.reverse();
+    panels.into_iter().find(|panel| !blank(panel))
+}
+
+/// Finds out which panels of WEBTOON episodes are blank, as many are cut from the
+/// space between two drawings. A small copy of those is a tiny file. What cannot
+/// be downloaded is left for the next time.
+async fn check_panels(db: &Db, client: &Client) -> Result<()> {
+    const BLANK_BYTES: usize = 3000;
+    let mut panels = Vec::new();
+    for content in db.webtoon_contents()? {
+        panels.extend(pictures(&content).take(2));
+    }
+    futures::stream::iter(db.unchecked_panels(panels)?)
+        .map(|panel| async move {
+            let small = format!("{}?type=f218_218", panel.split('?').next()?);
+            let (_, data) = webtoon_image(client, &small).await.ok()?;
+            Some((panel, data.len() < BLANK_BYTES))
+        })
+        .buffer_unordered(CONCURRENT_FETCHES)
+        .filter_map(async |checked| checked)
+        .for_each(async |(panel, blank)| {
+            if let Err(error) = db.set_panel(&panel, blank) {
+                eprintln!("could not remember a panel: {error:#}");
+            }
+        })
+        .await;
+    Ok(())
 }
 
 /// The addresses of all pictures but tiny ones, which are smileys or count readers.
@@ -514,6 +543,9 @@ pub async fn subscribe(
         page.etag.as_deref(),
         page.last_modified.as_deref(),
     )?;
+    if webtoon_feed(&page.url).is_some() {
+        check_panels(db, client).await?;
+    }
     Ok((id, new))
 }
 
@@ -543,6 +575,7 @@ pub async fn refresh_all(db: &Db, client: &Client) -> Result<RefreshSummary> {
             Err(_) => summary.failed_feeds += 1,
         }
     }
+    check_panels(db, client).await?;
     Ok(summary)
 }
 
@@ -699,7 +732,7 @@ mod tests {
 
     #[test]
     fn one_picture_is_the_cover() {
-        let cover = |html: &str| cover(&sanitize(html, &base()));
+        let cover = |html: &str| cover(&sanitize(html, &base()), |panel| panel.contains("blank"));
         let pixel = "<img src=\"https://t.example/p.gif\" width=1 height=1>";
         assert_eq!(cover(&format!("<p>é</p>{pixel}")), None);
         assert_eq!(cover("<p>&lt;img src=x&gt;</p>"), None);
@@ -711,11 +744,14 @@ mod tests {
         );
         let long = format!("<img src=\"/a.png\">{}", "é".repeat(5000));
         assert!(cover(&long).is_some());
-        let panel = |n| format!("https://swebtoon-phinf.pstatic.net/{n}.jpg");
-        let (one, two) = (panel(1), panel(2));
+        let panel = |n: &str| format!("https://swebtoon-phinf.pstatic.net/{n}.jpg");
+        let (one, two) = (panel("1"), panel("2"));
         let episode = format!("<img src=\"{one}\"><img src=\"{two}\">");
         assert_eq!(cover(&episode), Some(two));
-        assert_eq!(cover(&format!("<img src=\"{one}\">")), Some(one));
+        assert_eq!(cover(&format!("<img src=\"{one}\">")), Some(one.clone()));
+        let blank = format!("<img src=\"{}\">", panel("blank"));
+        assert_eq!(cover(&format!("<img src=\"{one}\">{blank}")), Some(one));
+        assert_eq!(cover(&format!("{blank}{blank}")), None);
     }
 
     #[test]
