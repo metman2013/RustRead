@@ -391,6 +391,26 @@ async fn unsubscribing_removes_items() {
 }
 
 #[tokio::test]
+async fn items_have_a_picture_if_there_is_one() {
+    let feed = "<rss version='2.0'><channel><title>T</title><link>https://x.example/</link>\
+        <description/><item><title>a</title><guid>1</guid>\
+        <description>&lt;img src='/a.png'&gt;</description></item>\
+        <item><title>b</title><guid>2</guid></item></channel></rss>";
+    let site = serve(Router::new().route("/", get(move || async move { feed }))).await;
+    let reader = Reader::start().await;
+    let feed = json!({ "url": site });
+    reader.ok(Method::POST, "feeds", feed).await;
+    let items = reader.get("items").await;
+    for item in items["items"].as_array().unwrap() {
+        let expected = match item["title"].as_str().unwrap() {
+            "a" => json!(format!("{site}/a.png")),
+            _ => Value::Null,
+        };
+        assert_eq!(item["image"], expected);
+    }
+}
+
+#[tokio::test]
 async fn several_feeds_can_be_deleted_at_once() {
     let reader = Reader::start().await;
     let mut ids = Vec::new();
