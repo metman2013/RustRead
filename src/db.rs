@@ -43,9 +43,11 @@ CREATE INDEX items_by_feed ON items (feed_id, read);
 CREATE INDEX items_starred ON items (starred) WHERE starred = 1;
 ";
 
-/// Came later. Versions that do not know this table can still use the database.
-const SETTINGS: &str =
-    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+/// Came later. Versions that do not know these tables can still use the database.
+const LATER_TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS panels (url TEXT PRIMARY KEY, blank INTEGER NOT NULL) WITHOUT ROWID;
+";
 
 /// The database in the user's data directory, which is created if necessary.
 pub fn default_path() -> Result<PathBuf> {
@@ -204,7 +206,7 @@ impl Db {
             }
             v => bail!("the database was created by a newer version of RustRead (schema {v})"),
         }
-        conn.execute_batch(SETTINGS)?;
+        conn.execute_batch(LATER_TABLES)?;
         Ok(conn)
     }
 
@@ -401,6 +403,9 @@ impl Db {
              FROM items i JOIN feeds f ON f.id = i.feed_id
              WHERE {clause} ORDER BY i.published DESC, i.id DESC LIMIT ?"
         ))?;
+        let mut panel = conn.prepare_cached("SELECT 1 FROM panels WHERE url = ?1 AND blank")?;
+        let blank = std::cell::RefCell::new(&mut panel);
+        let blank = |url: &str| blank.borrow_mut().exists([url]).unwrap_or(false);
         let rows = stmt.query_map(params_from_iter(args), |r| {
             Ok(ItemSummary {
                 id: r.get(0)?,
@@ -410,13 +415,46 @@ impl Db {
                 title: r.get(4)?,
                 author: r.get(5)?,
                 snippet: r.get(6)?,
-                image: cover(r.get_ref(10)?.as_str()?),
+                image: cover(r.get_ref(10)?.as_str()?, blank),
                 published: r.get(7)?,
                 read: r.get(8)?,
                 starred: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What the latest episodes on WEBTOON contain.
+    pub fn webtoon_contents(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT content FROM items WHERE url LIKE 'https://www.webtoons.com/%'
+             ORDER BY published DESC LIMIT 500",
+        )?;
+        let contents = stmt.query_map([], |r| r.get(0))?;
+        Ok(contents.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn unchecked_panels(&self, mut panels: Vec<String>) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut known = conn.prepare_cached("SELECT 1 FROM panels WHERE url = ?1")?;
+        panels.sort();
+        panels.dedup();
+        let mut unchecked = Vec::new();
+        for panel in panels {
+            if !known.exists([&panel])? {
+                unchecked.push(panel);
+            }
+        }
+        Ok(unchecked)
+    }
+
+    pub fn set_panel(&self, url: &str, blank: bool) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO panels (url, blank) VALUES (?1, ?2)",
+            params![url, blank],
+        )?;
+        Ok(())
     }
 
     pub fn item_content(&self, id: i64) -> Result<Option<String>> {
